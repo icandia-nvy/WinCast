@@ -1,7 +1,10 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using AirCastWin.Core.Interfaces;
@@ -79,6 +82,9 @@ public sealed class UniversalWebRtcBridge : IDisposable
     private readonly Action<string> _log;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private X509Certificate2? _httpsCert;
+    private int _boundPort = 8088;
+    private string _localIp = "127.0.0.1";
 
     private WebSocket? _senderSocket;
     private WebSocket? _viewerSocket;
@@ -112,27 +118,31 @@ public sealed class UniversalWebRtcBridge : IDisposable
         _currentMode = initialMode;
         _cts = new CancellationTokenSource();
 
-        int boundPort = port;
+        _boundPort = port;
         try
         {
             _listener = new TcpListener(IPAddress.Any, port);
             _listener.Start();
-            boundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _boundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
         }
         catch
         {
             _listener = new TcpListener(IPAddress.Any, 0);
             _listener.Start();
-            boundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _boundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
         }
 
-        var localIp = MdnsAdvertiser.GetPreferredLocalIPv4().ToString();
-        LocalUrl = $"http://{localIp}:{boundPort}/";
-        ViewerUrl = $"http://{localIp}:{boundPort}/viewer";
+        var ipObj = MdnsAdvertiser.GetPreferredLocalIPv4();
+        _localIp = ipObj.ToString();
+        _httpsCert?.Dispose();
+        _httpsCert = CreateLanHttpsCertificate(ipObj);
+
+        LocalUrl = $"https://{_localIp}:{_boundPort}/";
+        ViewerUrl = $"http://127.0.0.1:{_boundPort}/viewer";
         QrCodePng = GenerateQrPng(LocalUrl);
 
         _ = AcceptLoopAsync(_cts.Token);
-        _log($"[Cast Universal QR] Puente WebRTC activo en {LocalUrl}");
+        _log($"[Cast Universal QR] Puente HTTPS/WebRTC activo en {LocalUrl}");
     }
 
     public async Task ApplyReceptionModeAsync(ReceptionMode mode)
@@ -188,60 +198,109 @@ public sealed class UniversalWebRtcBridge : IDisposable
             }
 
             client.NoDelay = true;
-            await using var stream = client.GetStream();
+            await using var netStream = client.GetStream();
 
-            var requestText = await ReadHttpHeaderAsync(stream, ct);
-            if (string.IsNullOrEmpty(requestText)) return;
+            // Detectar si el cliente inició TLS (0x16 = ClientHello) o HTTP plano (WebView2 local)
+            var peekBuf = new byte[1];
+            int peeked = client.Client.Receive(peekBuf, 1, SocketFlags.Peek);
+            if (peeked == 0) return;
 
-            var lines = requestText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-            if (lines.Length == 0) return;
+            bool isTls = peekBuf[0] == 0x16;
+            Stream stream = netStream;
+            SslStream? sslStream = null;
 
-            var requestParts = lines[0].Split(' ');
-            if (requestParts.Length < 2) return;
-
-            var rawTarget = requestParts[1];
-            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 1; i < lines.Length; i++)
+            if (isTls && _httpsCert is not null)
             {
-                int colon = lines[i].IndexOf(':');
-                if (colon > 0)
+                sslStream = new SslStream(netStream, leaveInnerStreamOpen: true);
+                try
                 {
-                    headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
+                    await sslStream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                    {
+                        ServerCertificate = _httpsCert,
+                        ClientCertificateRequired = false,
+                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                        CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                    }, ct);
+                    stream = sslStream;
+                }
+                catch
+                {
+                    sslStream.Dispose();
+                    return;
                 }
             }
 
-            string path = rawTarget;
-            string query = string.Empty;
-            int qIdx = rawTarget.IndexOf('?');
-            if (qIdx >= 0)
+            try
             {
-                path = rawTarget[..qIdx];
-                query = rawTarget[(qIdx + 1)..];
-            }
+                var requestText = await ReadHttpHeaderAsync(stream, ct);
+                if (string.IsNullOrEmpty(requestText)) return;
 
-            if (headers.TryGetValue("Upgrade", out var upgrade) &&
-                upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase) &&
-                headers.TryGetValue("Sec-WebSocket-Key", out var wsKey) &&
-                path.Equals("/ws", StringComparison.OrdinalIgnoreCase))
+                var lines = requestText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length == 0) return;
+
+                var requestParts = lines[0].Split(' ');
+                if (requestParts.Length < 2) return;
+
+                var rawTarget = requestParts[1];
+                if (!isTls && remoteIp is not null && !IPAddress.IsLoopback(remoteIp))
+                {
+                    var redirect = $"HTTP/1.1 302 Found\r\nLocation: https://{_localIp}:{_boundPort}{rawTarget}\r\nConnection: close\r\n\r\n";
+                    var redirBytes = Encoding.ASCII.GetBytes(redirect);
+                    await stream.WriteAsync(redirBytes, ct);
+                    await stream.FlushAsync(ct);
+                    return;
+                }
+
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    int colon = lines[i].IndexOf(':');
+                    if (colon > 0)
+                    {
+                        headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
+                    }
+                }
+
+                string path = rawTarget;
+                string query = string.Empty;
+                int qIdx = rawTarget.IndexOf('?');
+                if (qIdx >= 0)
+                {
+                    path = rawTarget[..qIdx];
+                    query = rawTarget[(qIdx + 1)..];
+                }
+
+                if (headers.TryGetValue("Upgrade", out var upgrade) &&
+                    upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase) &&
+                    headers.TryGetValue("Sec-WebSocket-Key", out var wsKey) &&
+                    path.Equals("/ws", StringComparison.OrdinalIgnoreCase))
+                {
+                    var queryParams = ParseQuery(query);
+                    var role = queryParams.GetValueOrDefault("role", "sender");
+                    var device = queryParams.GetValueOrDefault("device", "Dispositivo Web");
+                    var remoteIpStr = remoteIp?.ToString() ?? "lan";
+                    await HandleWebSocketUpgradeAsync(stream, wsKey, role, device, remoteIpStr, ct);
+                    return;
+                }
+
+                string html = path.Equals("/viewer", StringComparison.OrdinalIgnoreCase)
+                    ? BuildViewerHtml()
+                    : BuildSenderHtml(_friendlyName, _currentMode == ReceptionMode.AudioOnly);
+
+                await WriteHttpResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", html, ct);
+            }
+            finally
             {
-                var queryParams = ParseQuery(query);
-                var role = queryParams.GetValueOrDefault("role", "sender");
-                var device = queryParams.GetValueOrDefault("device", "Dispositivo Web");
-                var remoteIpStr = remoteIp?.ToString() ?? "lan";
-                await HandleWebSocketUpgradeAsync(stream, wsKey, role, device, remoteIpStr, ct);
-                return;
+                if (sslStream is not null)
+                {
+                    await sslStream.DisposeAsync();
+                }
             }
-
-            string html = path.Equals("/viewer", StringComparison.OrdinalIgnoreCase)
-                ? BuildViewerHtml()
-                : BuildSenderHtml(_friendlyName, _currentMode == ReceptionMode.AudioOnly);
-
-            await WriteHttpResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", html, ct);
         }
     }
 
     private async Task HandleWebSocketUpgradeAsync(
-        NetworkStream stream,
+        Stream stream,
         string wsKey,
         string role,
         string deviceName,
@@ -353,7 +412,7 @@ public sealed class UniversalWebRtcBridge : IDisposable
         }
     }
 
-    private static async Task<string> ReadHttpHeaderAsync(NetworkStream stream, CancellationToken ct)
+    private static async Task<string> ReadHttpHeaderAsync(Stream stream, CancellationToken ct)
     {
         var buffer = new byte[8192];
         int total = 0;
@@ -370,7 +429,7 @@ public sealed class UniversalWebRtcBridge : IDisposable
     }
 
     private static async Task WriteHttpResponseAsync(
-        NetworkStream stream,
+        Stream stream,
         int statusCode,
         string reason,
         string contentType,
@@ -436,6 +495,30 @@ public sealed class UniversalWebRtcBridge : IDisposable
         return qr.GetGraphic(8);
     }
 
+    private static X509Certificate2 CreateLanHttpsCertificate(IPAddress lanIp)
+    {
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest(
+            $"CN={lanIp}",
+            rsa,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddIpAddress(lanIp);
+        san.AddIpAddress(IPAddress.Loopback);
+        san.AddDnsName("localhost");
+        req.CertificateExtensions.Add(san.Build());
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+        req.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, false));
+        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new("1.3.6.1.5.5.7.3.1") }, false));
+
+        var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(2));
+        return new X509Certificate2(cert.Export(X509ContentType.Pfx));
+    }
+
     public void Stop()
     {
         _cts?.Cancel();
@@ -444,6 +527,8 @@ public sealed class UniversalWebRtcBridge : IDisposable
 
         try { _listener?.Stop(); } catch { }
         _listener = null;
+        _httpsCert?.Dispose();
+        _httpsCert = null;
         _activeSession = null;
     }
 
@@ -479,7 +564,7 @@ public sealed class UniversalWebRtcBridge : IDisposable
   <div class="pill"><span class="dot"></span>WinCast LAN</div>
   <h1>{{WebUtility.HtmlEncode(receiverName)}}</h1>
   <p>Elige qué deseas compartir desde este dispositivo hacia tu computador.</p>
-  <div id="capHint" class="hint">Tu navegador móvil no permite captura directa de pantalla por web HTTP. Puedes usar <b>Solo Audio</b>, <b>Cámara en vivo</b>, o proyectar la pantalla completa con <b>Miracast / Smart View</b>.</div>
+  <div id="capHint" class="hint">Los navegadores móviles (Android/iOS) bloquean la captura de pantalla desde web. Usa <b>Solo Audio</b> o <b>Cámara en Vivo</b> aquí, o proyecta la pantalla completa con <b>Miracast / Smart View</b>.</div>
   <button id="screenBtn" class="primary" onclick="startCast('screen')">Transmitir Pantalla + Audio</button>
   <button class="secondary" onclick="startCast('audio')">Transmitir Solo Audio</button>
   <button id="camBtn" class="secondary" onclick="startCast('camera')">Transmitir Cámara en Vivo</button>
@@ -506,7 +591,8 @@ async function startCast(kind) {
       stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 60 }, audio: true });
     }
     const dev = encodeURIComponent(navigator.userAgentData?.platform || navigator.platform || 'Dispositivo');
-    ws = new WebSocket(`ws://${location.host}/ws?role=sender&device=${dev}`);
+    const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${wsProto}//${location.host}/ws?role=sender&device=${dev}`);
     pc = new RTCPeerConnection();
     stream.getTracks().forEach(t => {
       pc.addTrack(t, stream);
@@ -570,7 +656,8 @@ function stopCast() {
 <script>
 const v = document.getElementById('v');
 const badge = document.getElementById('audioBadge');
-const ws = new WebSocket(`ws://${location.host}/ws?role=viewer`);
+const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const ws = new WebSocket(`${wsProto}//${location.host}/ws?role=viewer`);
 const pc = new RTCPeerConnection();
 pc.ontrack = e => { v.srcObject = e.streams[0]; v.play().catch(()=>{}); };
 pc.oniceconnectionstatechange = () => {
