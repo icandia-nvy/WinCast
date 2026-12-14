@@ -59,6 +59,21 @@
                     <ComboBoxItem Content="Solo Audio" />
                 </ComboBox>
 
+                <!-- Botón Diagnóstico Miracast / Red -->
+                <Button
+                    x:Name="DiagnosticTopButton"
+                    Click="DiagnosticButton_Click"
+                    VerticalAlignment="Center"
+                    Padding="10,6"
+                    Background="#131C2D"
+                    BorderBrush="#23324D"
+                    AutomationProperties.Name="Diagnóstico de conexión">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE9D9;" FontSize="13" Foreground="#38BDF8" />
+                        <TextBlock x:Name="DiagnosticTopLabel" Text="Diagnóstico" FontSize="12" Foreground="#E2E8F0" />
+                    </StackPanel>
+                </Button>
+
                 <!-- Botón PiP Flotante (CompactOverlay) -->
                 <Button
                     x:Name="PipTopButton"
@@ -154,211 +169,129 @@
         <!-- Escenario Principal -->
         <Grid Grid.Row="1">
 
-            <!-- 1. VISTA DE ESPERA MINIMALISTA Y RESPONSIVA (Estilo AirServer) -->
+            <!-- 1. VISTA DE ESPERA MINIMALISTA (Estilo AirServer) -->
             <ScrollViewer
                 x:Name="IdleStage"
                 VerticalScrollBarVisibility="Auto"
                 HorizontalScrollBarVisibility="Disabled"
                 Visibility="Visible">
-                <Grid
-                    x:Name="IdleContentGrid"
-                    MaxWidth="980"
-                    Padding="40,28"
+                <StackPanel
+                    MaxWidth="560"
+                    Padding="36,28"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
-                    ColumnSpacing="44"
-                    RowSpacing="28">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition x:Name="IdleColLeft" Width="1.2*" />
-                        <ColumnDefinition x:Name="IdleColRight" Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
+                    Spacing="22">
 
-                    <!-- Izquierda: Identidad y tarjetas interactivas de protocolos -->
-                    <StackPanel
-                        x:Name="IdleLeftPanel"
-                        Grid.Column="0"
-                        Grid.Row="0"
-                        VerticalAlignment="Center"
-                        Spacing="22"
-                        MaxWidth="520">
-                        <StackPanel Spacing="8">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Ellipse Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" />
-                                <TextBlock
-                                    Text="RECEPTOR LISTO PARA PROYECTAR"
-                                    FontSize="11"
-                                    CharacterSpacing="140"
-                                    Foreground="#38BDF8"
-                                    FontWeight="SemiBold" />
-                            </StackPanel>
+                    <StackPanel Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Ellipse Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" />
                             <TextBlock
-                                x:Name="ReceiverNameHero"
-                                Text="MI-PC"
-                                FontSize="42"
-                                FontWeight="Bold"
-                                Foreground="#F8FAFC" />
-                            <TextBlock
-                                Text="Selecciona este equipo desde Smart View, Transmitir o Proyectar en tu teléfono, tablet o PC. Haz clic en cada tarjeta para activar o desactivar el protocolo."
-                                TextWrapping="Wrap"
-                                Foreground="#94A3B8"
-                                FontSize="13.5"
-                                LineHeight="20" />
+                                Text="RECEPTOR LISTO PARA PROYECTAR"
+                                FontSize="11"
+                                CharacterSpacing="140"
+                                Foreground="#38BDF8"
+                                FontWeight="SemiBold" />
                         </StackPanel>
-
-                        <!-- Tarjetas interactivas de protocolo -->
-                        <StackPanel Spacing="12">
-                            <Border
-                                x:Name="MiracastCard"
-                                Background="#D90F1624"
-                                BorderBrush="#1F2D45"
-                                BorderThickness="1"
-                                CornerRadius="14"
-                                Padding="18,14"
-                                Tapped="MiracastCard_Tapped"
-                                PointerEntered="ProtocolCard_PointerEntered"
-                                PointerExited="ProtocolCard_PointerExited">
-                                <Grid ColumnSpacing="14">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Border Width="38" Height="38" CornerRadius="10" Background="#142338">
-                                        <FontIcon Glyph="&#xE701;" FontSize="17" Foreground="#38BDF8" />
-                                    </Border>
-                                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="Miracast" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" />
-                                            <Ellipse x:Name="MiracastDot" Width="8" Height="8" Fill="#64748B" VerticalAlignment="Center" />
-                                            <ProgressRing x:Name="MiracastSpinner" Width="14" Height="14" IsActive="False" Visibility="Collapsed" />
-                                        </StackPanel>
-                                        <TextBlock x:Name="MiracastStatusText" Text="Iniciando..." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <ToggleSwitch
-                                        x:Name="MiracastCardToggle"
-                                        Grid.Column="2"
-                                        IsOn="True"
-                                        MinWidth="0"
-                                        OnContent=""
-                                        OffContent=""
-                                        VerticalAlignment="Center"
-                                        Toggled="ProtocolCardToggle_Toggled" />
-                                </Grid>
-                            </Border>
-
-                            <Border
-                                x:Name="YouTubeCard"
-                                Background="#D90F1624"
-                                BorderBrush="#1F2D45"
-                                BorderThickness="1"
-                                CornerRadius="14"
-                                Padding="18,14"
-                                Tapped="YouTubeCard_Tapped"
-                                PointerEntered="ProtocolCard_PointerEntered"
-                                PointerExited="ProtocolCard_PointerExited">
-                                <Grid ColumnSpacing="14">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Border Width="38" Height="38" CornerRadius="10" Background="#2A1519">
-                                        <FontIcon Glyph="&#xE714;" FontSize="17" Foreground="#F87171" />
-                                    </Border>
-                                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="YouTube TV (DIAL)" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" />
-                                            <Ellipse x:Name="YouTubeDot" Width="8" Height="8" Fill="#64748B" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <TextBlock x:Name="YouTubeStatusText" Text="Visible en botón Cast de YouTube • Clic para abrir Código TV" Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <Border Grid.Column="2" Background="#241519" BorderBrush="#5C242F" BorderThickness="1" CornerRadius="8" Padding="10,5" VerticalAlignment="Center">
-                                        <TextBlock Text="Abrir" FontSize="12" FontWeight="SemiBold" Foreground="#FCA5A5" />
-                                    </Border>
-                                </Grid>
-                            </Border>
-
-                            <Border
-                                x:Name="CastCard"
-                                Background="#D90F1624"
-                                BorderBrush="#1F2D45"
-                                BorderThickness="1"
-                                CornerRadius="14"
-                                Padding="18,14"
-                                Tapped="CastCard_Tapped"
-                                PointerEntered="ProtocolCard_PointerEntered"
-                                PointerExited="ProtocolCard_PointerExited">
-                                <Grid ColumnSpacing="14">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Border Width="38" Height="38" CornerRadius="10" Background="#142338">
-                                        <FontIcon Glyph="&#xEC15;" FontSize="17" Foreground="#38BDF8" />
-                                    </Border>
-                                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="DLNA &amp; QR Universal" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" />
-                                            <Ellipse x:Name="CastDot" Width="8" Height="8" Fill="#64748B" VerticalAlignment="Center" />
-                                            <ProgressRing x:Name="CastSpinner" Width="14" Height="14" IsActive="False" Visibility="Collapsed" />
-                                        </StackPanel>
-                                        <TextBlock x:Name="CastStatusText" Text="Iniciando..." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <ToggleSwitch
-                                        x:Name="CastCardToggle"
-                                        Grid.Column="2"
-                                        IsOn="True"
-                                        MinWidth="0"
-                                        OnContent=""
-                                        OffContent=""
-                                        VerticalAlignment="Center"
-                                        Toggled="ProtocolCardToggle_Toggled" />
-                                </Grid>
-                            </Border>
-                        </StackPanel>
+                        <TextBlock
+                            x:Name="ReceiverNameHero"
+                            Text="MI-PC"
+                            FontSize="42"
+                            FontWeight="Bold"
+                            Foreground="#F8FAFC" />
+                        <TextBlock
+                            Text="Abre Smart View / Transmitir / Proyectar en tu teléfono, tablet o PC y selecciona este equipo."
+                            TextWrapping="Wrap"
+                            Foreground="#94A3B8"
+                            FontSize="13.5"
+                            LineHeight="20" />
                     </StackPanel>
 
-                    <!-- Derecha (o abajo en Snap estrecho): Tarjeta minimalista QR Universal -->
-                    <Border
-                        x:Name="QrCard"
-                        Grid.Column="1"
-                        Grid.Row="0"
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Background="#D90F1624"
-                        BorderBrush="#1F2D45"
-                        BorderThickness="1"
-                        CornerRadius="20"
-                        Padding="24">
-                        <StackPanel Spacing="12" HorizontalAlignment="Center">
-                            <TextBlock Text="Conexión rápida por QR" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" HorizontalAlignment="Center" />
-                            <Border Background="White" CornerRadius="14" Padding="10" HorizontalAlignment="Center">
-                                <Image x:Name="QrImage" Width="184" Height="184" Stretch="Uniform" />
-                            </Border>
-                            <TextBlock
-                                x:Name="QrUrlText"
-                                Text="Iniciando..."
-                                Foreground="#38BDF8"
-                                FontSize="13"
-                                FontWeight="SemiBold"
-                                HorizontalAlignment="Center"
-                                IsTextSelectionEnabled="True" />
-                            <TextBlock
-                                Text="VLC, Web Video Caster, Galería o navegador"
-                                Foreground="#94A3B8"
-                                FontSize="11.5"
-                                TextAlignment="Center"
-                                MaxWidth="220"
-                                TextWrapping="Wrap"
-                                HorizontalAlignment="Center" />
+                    <!-- Tarjetas de protocolo: Miracast + YouTube TV (DIAL) -->
+                    <StackPanel Spacing="12">
+                        <Border
+                            x:Name="MiracastCard"
+                            Background="#D90F1624"
+                            BorderBrush="#1F2D45"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            Padding="18,14"
+                            Tapped="MiracastCard_Tapped"
+                            PointerEntered="ProtocolCard_PointerEntered"
+                            PointerExited="ProtocolCard_PointerExited">
+                            <Grid ColumnSpacing="14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="38" Height="38" CornerRadius="10" Background="#142338">
+                                    <FontIcon Glyph="&#xE701;" FontSize="17" Foreground="#38BDF8" />
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="Miracast" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" />
+                                        <Ellipse x:Name="MiracastDot" Width="8" Height="8" Fill="#64748B" VerticalAlignment="Center" />
+                                        <ProgressRing x:Name="MiracastSpinner" Width="14" Height="14" IsActive="False" Visibility="Collapsed" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="MiracastStatusText" Text="Iniciando..." Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch
+                                    x:Name="MiracastCardToggle"
+                                    Grid.Column="2"
+                                    IsOn="True"
+                                    MinWidth="0"
+                                    OnContent=""
+                                    OffContent=""
+                                    VerticalAlignment="Center"
+                                    Toggled="ProtocolCardToggle_Toggled" />
+                            </Grid>
+                        </Border>
+
+                        <Border
+                            x:Name="YouTubeCard"
+                            Background="#D90F1624"
+                            BorderBrush="#1F2D45"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            Padding="18,14"
+                            Tapped="YouTubeCard_Tapped"
+                            PointerEntered="ProtocolCard_PointerEntered"
+                            PointerExited="ProtocolCard_PointerExited">
+                            <Grid ColumnSpacing="14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="38" Height="38" CornerRadius="10" Background="#2A1519">
+                                    <FontIcon Glyph="&#xE714;" FontSize="17" Foreground="#F87171" />
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="YouTube TV (DIAL)" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" />
+                                        <Ellipse x:Name="YouTubeDot" Width="8" Height="8" Fill="#64748B" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="YouTubeStatusText" Text="Visible en botón Cast de YouTube • Clic para abrir Código TV" Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Border Grid.Column="2" Background="#241519" BorderBrush="#5C242F" BorderThickness="1" CornerRadius="8" Padding="10,5" VerticalAlignment="Center">
+                                    <TextBlock Text="Abrir" FontSize="12" FontWeight="SemiBold" Foreground="#FCA5A5" />
+                                </Border>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <Button
+                        Click="DiagnosticButton_Click"
+                        HorizontalAlignment="Left"
+                        Padding="14,8"
+                        Background="#111A2B"
+                        BorderBrush="#243552">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE9D9;" FontSize="14" Foreground="#38BDF8" />
+                            <TextBlock Text="Ejecutar diagnóstico de Miracast y red" FontSize="12.5" Foreground="#CBD5E1" />
                         </StackPanel>
-                    </Border>
-                </Grid>
+                    </Button>
+                </StackPanel>
             </ScrollViewer>
 
             <!-- 2. VISTA DE PROYECCIÓN ACTIVA -->
@@ -559,6 +492,46 @@
                                 Click="DenyConnectionButton_Click" />
                         </Grid>
                     </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- 6. OVERLAY DE DIAGNÓSTICO DE RED Y MIRACAST -->
+            <Grid x:Name="DiagnosticOverlay" Background="#CC060910" Visibility="Collapsed">
+                <Border
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Background="#F50F1624"
+                    BorderBrush="#2C3E5A"
+                    BorderThickness="1"
+                    CornerRadius="18"
+                    Padding="24"
+                    Width="560"
+                    MaxHeight="540">
+                    <Grid RowSpacing="14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="Diagnóstico de Miracast y Red" FontSize="18" FontWeight="Bold" Foreground="#F8FAFC" />
+                                <TextBlock Text="Comprueba adaptadores, VPNs, Firewall y servicios de Windows" FontSize="12" Foreground="#94A3B8" />
+                            </StackPanel>
+                            <ProgressRing x:Name="DiagnosticSpinner" Width="22" Height="22" IsActive="False" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        </Grid>
+
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="DiagnosticItemsPanel" Spacing="8" />
+                        </ScrollViewer>
+
+                        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                            <Button Content="Copiar reporte" Click="CopyDiagnosticButton_Click" />
+                            <Button Content="Volver a comprobar" Click="RefreshDiagnosticButton_Click" Background="#13233A" BorderBrush="#233C5E" />
+                            <Button Content="Cerrar" Click="CloseDiagnosticButton_Click" Background="#1E293B" />
+                        </StackPanel>
+                    </Grid>
                 </Border>
             </Grid>
         </Grid>

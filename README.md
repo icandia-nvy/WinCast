@@ -1,16 +1,18 @@
 # WinCast
 
-Receptor inalámbrico ligero y de baja latencia para **Windows 10 / Windows 11**, inspirado en el funcionamiento de **AirServer**, que permite proyectar la pantalla y el audio de teléfonos, tablets y otros PCs mediante **Miracast**, **YouTube TV (DIAL)**, **DLNA**, **Google Cast** y un **Puente Universal WebRTC por código QR (HTTPS)**.
+Receptor inalámbrico ligero y de baja latencia para **Windows 10 / Windows 11**, inspirado en el funcionamiento de **AirServer**, que permite proyectar la pantalla y el audio de teléfonos, tablets y otros PCs mediante **Miracast** y **YouTube TV (DIAL)**, con **diagnóstico de red integrado**.
 
 ---
 
 ## Características principales (v1.1)
 
-- **3 tarjetas independientes en pantalla principal:**
-  1. **Miracast nativo (`Windows.Media.Miracast`):** Conexión directa por Wi-Fi Direct y LAN (*MS-MICE*) con decodificación por hardware Direct3D 11 (`RealTimePlayback`) y retorno de entrada **UIBC** (teclado/mando cuando el emisor lo soporta).
+- **2 tarjetas principales limpias y directas:**
+  1. **Miracast nativo (`Windows.Media.Miracast`):** Conexión directa por Wi-Fi Direct y LAN (*MS-MICE*) con decodificación por hardware Direct3D 11 (`RealTimePlayback`) y retorno de entrada **UIBC** (teclado/mando cuando el emisor lo soporta). Incluye interruptor para activar o desactivar el receptor.
   2. **YouTube TV (DIAL):** Tarjeta dedicada; aparece en el botón **Cast (`📺`)** de YouTube (Android e iOS) en el puerto `8008` y permite abrir `youtube.com/tv` (con *User-Agent* de Smart TV) en 1 clic para vinculación por código de TV (funciona incluso sin permisos de Administrador).
-  3. **DLNA & QR Universal:** Reproductor `UPnP MediaRenderer` (VLC, Web Video Caster, Galería Samsung, BubbleUPnP, Kodi) + puente HTTPS/WSS WebRTC por código QR (`https://<IP-LAN>:8088/`).
-  - Activa o desactiva Miracast y DLNA/QR directamente haciendo clic en cada tarjeta.
+
+- **Diagnóstico de Miracast y Red integrado:**
+  - Accesible desde la barra superior (**Diagnóstico**) o la pantalla principal.
+  - Verifica en tiempo real el hardware Miracast, VPNs/túneles activos (Tailscale, WireGuard, ZeroTier, etc.), IP del adaptador virtual Wi-Fi Direct, servicios de sistema (`WlanSvc`, `SharedAccess`, `CastSrv.exe`), reglas del Firewall de Windows y últimos eventos del log, con opción para **copiar el reporte**.
 
 - **4 Modos de recepción en vivo:**
   1. `Pantalla + Audio + UIBC` (vídeo, audio y control remoto de entrada cuando esté disponible).
@@ -25,10 +27,10 @@ Receptor inalámbrico ligero y de baja latencia para **Windows 10 / Windows 11**
   - **Selector de salida de audio:** Elige en vivo por qué altavoces o auriculares de Windows reproducir el audio recibido.
 
 - **Seguridad, Firewall y cierre limpio:**
-  - **Asistente Firewall en 1 clic:** Elimina bloqueos de perfil Público (necesario para Miracast por Wi-Fi Direct) y abre los puertos `5353/UDP`, `1900/UDP`, `8008/TCP`, `8009/TCP` y `8088/TCP`.
+  - **Asistente Firewall en 1 clic:** Elimina bloqueos de perfil Público (necesario para Miracast por Wi-Fi Direct) y permite el acceso entrante para el ejecutable actual.
   - **Cierre limpio prioritario:** Libera la sesión Miracast y el proceso del sistema `CastSrv.exe` sin residuos al salir.
   - **Aceptación automática** por defecto con interruptor **"Bloquear nuevas conexiones si alguien está conectado"**.
-  - **Modo opcional de aprobación (*Permitir y recordar / Rechazar*)** para dispositivos nuevos y **filtro LAN-Only (RFC1918)** en Cast/QR.
+  - **Modo opcional de aprobación (*Permitir y recordar / Rechazar*)** para dispositivos nuevos.
   - **Bloqueo de suspensión (`ScreenWakeLock`)** para evitar que el monitor se apague mientras WinCast está abierto.
   - **Persistencia automática** de ajustes en `%LocalAppData%\WinCast\settings.json`.
 
@@ -64,6 +66,6 @@ dotnet publish src\AirCastWin.App\AirCastWin.App.csproj -c Release -r win-x64 --
 
 - `src/AirCastWin.Core` — Contratos, modelos y políticas de sesión.
 - `src/AirCastWin.Miracast` — Motor nativo `Windows.Media.Miracast` y adaptador UIBC.
-- `src/AirCastWin.GoogleCast` — Servidor DIAL (YouTube TV) y DLNA (`DialDlnaServer.cs`), anunciador mDNS, servidor TLS CastV2, filtro LAN y puente HTTPS/WSS WebRTC QR.
-- `src/AirCastWin.App` — Interfaz WinUI 3 (`MicaAlt`), controles de escenario, ajustes y asistente de Firewall.
-- `scripts/setup-network.ps1` — Reglas de Firewall de Windows (`5353/UDP`, `1900/UDP`, `8008/TCP`, `8009/TCP`, `8088/TCP`) y desbloqueo de perfil Público para Miracast.
+- `src/AirCastWin.GoogleCast` — Servidor DIAL para YouTube TV (`DialDlnaServer.cs`) y filtro LAN.
+- `src/AirCastWin.App` — Interfaz WinUI 3 (`MicaAlt`), panel de diagnóstico, controles de escenario, ajustes y asistente de Firewall.
+- `scripts/setup-network.ps1` — Reglas de Firewall de Windows y desbloqueo de perfil Público para Miracast.

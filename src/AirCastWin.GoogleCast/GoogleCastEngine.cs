@@ -81,20 +81,14 @@ public sealed class GoogleCastEngine : IReceiverEngine
 
         try
         {
-            _tlsServer.Start(8009);
-            _mdns.Start(_friendlyName, _tlsServer.Port, _currentMode);
-            _webRtcBridge.UpdateRequireApproval(policy.RequireApprovalForNewDevices);
-            _webRtcBridge.Start(_friendlyName, _currentMode, 8088);
             _dialDlnaServer.Start(_friendlyName, _currentMode, 8008);
 
             IsRunning = true;
             var status = new ReceiverStatus(
-                ReceiverProtocol.GoogleCast,
+                ReceiverProtocol.DialYouTube,
                 true,
                 true,
-                "YouTube TV (DIAL) + DLNA + QR HTTPS listos",
-                _webRtcBridge.LocalUrl,
-                _webRtcBridge.QrCodePng);
+                "YouTube TV (DIAL) listo en red local");
 
             StatusChanged?.Invoke(this, status);
             return Task.FromResult(status);
@@ -120,16 +114,11 @@ public sealed class GoogleCastEngine : IReceiverEngine
         Log($"[GoogleCast] Política actualizada: Bloquear si está ocupado = {policy.BlockNewConnectionsWhenBusy}.");
     }
 
-    public async Task ApplyReceptionModeAsync(ReceptionMode mode, CancellationToken ct = default)
+    public Task ApplyReceptionModeAsync(ReceptionMode mode, CancellationToken ct = default)
     {
         _currentMode = mode;
         _dialDlnaServer.UpdateReceptionMode(mode);
-        if (IsRunning)
-        {
-            // Re-anunciar mDNS con capacidad actualizada (ca=5 video+audio vs ca=4 solo audio)
-            _mdns.Start(_friendlyName, _tlsServer.Port, mode);
-            await _webRtcBridge.ApplyReceptionModeAsync(mode);
-        }
+        return Task.CompletedTask;
     }
 
     public Task StopAsync()

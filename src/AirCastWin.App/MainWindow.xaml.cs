@@ -14,6 +14,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Devices.Enumeration;
 using Windows.Media.Devices;
 using Windows.Media.Playback;
@@ -59,6 +60,7 @@ public sealed partial class MainWindow : Window
     private readonly List<AudioOutputDevice> _audioDevices = new();
     private string? _selectedAudioDeviceId;
     private string? _defaultWebViewUserAgent;
+    private List<DiagnosticItem> _lastDiagnostics = new();
 
     public MainWindow()
     {
@@ -158,7 +160,6 @@ public sealed partial class MainWindow : Window
         FriendlyNameBox.Text = _settings.FriendlyName;
         ReceiverNameHero.Text = _settings.FriendlyName;
         MiracastCardToggle.IsOn = _settings.EnableMiracast;
-        CastCardToggle.IsOn = _settings.EnableGoogleCast;
         BlockBusyToggle.IsOn = _settings.BlockNewConnectionsWhenBusy;
         RequireApprovalToggle.IsOn = _settings.RequireApprovalForNewDevices;
         ModeCombo.SelectedIndex = Math.Clamp((int)_settings.ReceptionMode, 0, 3);
@@ -171,7 +172,6 @@ public sealed partial class MainWindow : Window
             ? Environment.MachineName
             : FriendlyNameBox.Text.Trim();
         _settings.EnableMiracast = MiracastCardToggle.IsOn;
-        _settings.EnableGoogleCast = CastCardToggle.IsOn;
         _settings.ReceptionMode = CurrentMode;
         _settings.SelectedAudioDeviceId = _selectedAudioDeviceId ?? string.Empty;
         _settings.BlockNewConnectionsWhenBusy = BlockBusyToggle.IsOn;
@@ -384,12 +384,10 @@ public sealed partial class MainWindow : Window
         _ => ReceptionMode.VideoAudioAndInputControl
     };
 
-    private void SetCardLoading(bool miracastLoading, bool castLoading)
+    private void SetCardLoading(bool miracastLoading)
     {
         MiracastSpinner.IsActive = miracastLoading;
         MiracastSpinner.Visibility = miracastLoading ? Visibility.Visible : Visibility.Collapsed;
-        CastSpinner.IsActive = castLoading;
-        CastSpinner.Visibility = castLoading ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task RestartSelectedEnginesAsync()
@@ -404,29 +402,20 @@ public sealed partial class MainWindow : Window
             ReceiverNameHero.Text = name;
 
             bool enableMiracast = MiracastCardToggle.IsOn;
-            bool enableGoogleCast = CastCardToggle.IsOn;
             var policy = CurrentPolicy;
             var mode = CurrentMode;
 
-            SetCardLoading(enableMiracast, enableGoogleCast);
+            SetCardLoading(enableMiracast);
 
-            var tasks = new List<Task>();
-
-            if (enableGoogleCast)
+            var tasks = new List<Task>
             {
-                QrCard.Visibility = Visibility.Visible;
-                tasks.Add(Task.Run(async () =>
+                Task.Run(async () =>
                 {
-                    Trace("Starting GoogleCastEngine...");
+                    Trace("Starting YouTube DIAL service...");
                     var st = await _googleCastEngine.StartAsync(name, policy, mode);
-                    Trace($"GoogleCastEngine status: running={st.IsRunning} summary={st.Summary}");
-                }));
-            }
-            else
-            {
-                QrCard.Visibility = Visibility.Collapsed;
-                tasks.Add(_googleCastEngine.StopAsync());
-            }
+                    Trace($"YouTube DIAL status: running={st.IsRunning} summary={st.Summary}");
+                })
+            };
 
             if (enableMiracast)
             {
@@ -443,7 +432,7 @@ public sealed partial class MainWindow : Window
             }
 
             await Task.WhenAll(tasks);
-            SetCardLoading(false, false);
+            SetCardLoading(false);
         }
         finally
         {
@@ -451,7 +440,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void UpdateStatusCard(ReceiverStatus status)
+    private void UpdateStatusCard(ReceiverStatus status)
     {
         var dotBrush = new SolidColorBrush(status.IsRunning
             ? ColorHelper.FromArgb(255, 34, 197, 94)
@@ -470,36 +459,12 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            CastDot.Fill = dotBrush;
             YouTubeDot.Fill = dotBrush;
-            CastStatusText.Text = status.IsRunning ? "DLNA MediaRenderer + QR HTTPS listos" : status.Summary;
             YouTubeStatusText.Text = status.IsRunning
                 ? "Visible en botón Cast de YouTube • Clic para abrir Código TV"
-                : "Activa DLNA & QR para anunciar YouTube TV en red (o clic para abrir)";
-            CastCard.BorderBrush = status.IsRunning ? activeBorder : idleBorder;
+                : status.Summary;
             YouTubeCard.BorderBrush = status.IsRunning ? activeBorder : idleBorder;
-
-            if (!string.IsNullOrWhiteSpace(status.LocalUrl))
-            {
-                QrUrlText.Text = status.LocalUrl;
-            }
-
-            if (status.QrCodePng is { Length: > 0 })
-            {
-                await SetQrImageAsync(status.QrCodePng);
-            }
         }
-    }
-
-    private async Task SetQrImageAsync(byte[] pngBytes)
-    {
-        using var stream = new InMemoryRandomAccessStream();
-        await stream.WriteAsync(pngBytes.AsBuffer());
-        stream.Seek(0);
-
-        var bitmap = new BitmapImage();
-        await bitmap.SetSourceAsync(stream);
-        QrImage.Source = bitmap;
     }
 
     private async Task OnSessionConnectedAsync(ICastSession session)
@@ -873,22 +838,9 @@ public sealed partial class MainWindow : Window
     private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         bool compact = e.NewSize.Width < 880;
-        if (compact)
-        {
-            Grid.SetColumn(QrCard, 0);
-            Grid.SetRow(QrCard, 1);
-            IdleColRight.Width = new GridLength(0);
-            SettingsLabel.Visibility = Visibility.Collapsed;
-            PipTopLabel.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            Grid.SetColumn(QrCard, 1);
-            Grid.SetRow(QrCard, 0);
-            IdleColRight.Width = GridLength.Auto;
-            SettingsLabel.Visibility = Visibility.Visible;
-            PipTopLabel.Visibility = Visibility.Visible;
-        }
+        DiagnosticTopLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        SettingsLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        PipTopLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
@@ -975,10 +927,93 @@ public sealed partial class MainWindow : Window
         MiracastCardToggle.IsOn = !MiracastCardToggle.IsOn;
     }
 
-    private void CastCard_Tapped(object sender, TappedRoutedEventArgs e)
+    private async void DiagnosticButton_Click(object sender, RoutedEventArgs e)
     {
-        if (e.OriginalSource is FrameworkElement fe && IsInsideToggleSwitch(fe)) return;
-        CastCardToggle.IsOn = !CastCardToggle.IsOn;
+        DiagnosticOverlay.Visibility = Visibility.Visible;
+        await RunDiagnosticsToUiAsync();
+    }
+
+    private async void RefreshDiagnosticButton_Click(object sender, RoutedEventArgs e)
+    {
+        await RunDiagnosticsToUiAsync();
+    }
+
+    private void CopyDiagnosticButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastDiagnostics.Count == 0) return;
+        var dp = new DataPackage();
+        dp.SetText(MiracastDiagnosticService.BuildPlainTextReport(_lastDiagnostics));
+        Clipboard.SetContent(dp);
+        LastLogText.Text = "Reporte de diagnóstico copiado al portapapeles.";
+    }
+
+    private void CloseDiagnosticButton_Click(object sender, RoutedEventArgs e)
+    {
+        DiagnosticOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task RunDiagnosticsToUiAsync()
+    {
+        DiagnosticSpinner.IsActive = true;
+        DiagnosticItemsPanel.Children.Clear();
+
+        _lastDiagnostics = await MiracastDiagnosticService.RunAsync();
+
+        foreach (var item in _lastDiagnostics)
+        {
+            var dotColor = item.Severity switch
+            {
+                DiagnosticSeverity.Ok => ColorHelper.FromArgb(255, 34, 197, 94),
+                DiagnosticSeverity.Warning => ColorHelper.FromArgb(255, 250, 204, 21),
+                _ => ColorHelper.FromArgb(255, 239, 68, 68)
+            };
+
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 10,
+                Height = 10,
+                Fill = new SolidColorBrush(dotColor),
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 5, 0, 0)
+            };
+            Grid.SetColumn(dot, 0);
+
+            var textStack = new StackPanel { Spacing = 2 };
+            textStack.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                FontSize = 13.5,
+                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 241, 245, 249))
+            });
+            textStack.Children.Add(new TextBlock
+            {
+                Text = item.Detail,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 148, 163, 184))
+            });
+            Grid.SetColumn(textStack, 1);
+
+            row.Children.Add(dot);
+            row.Children.Add(textStack);
+
+            DiagnosticItemsPanel.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(ColorHelper.FromArgb(255, 19, 27, 42)),
+                BorderBrush = new SolidColorBrush(ColorHelper.FromArgb(255, 35, 49, 74)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = row
+            });
+        }
+
+        DiagnosticSpinner.IsActive = false;
     }
 
     private static bool IsInsideToggleSwitch(DependencyObject? element)
