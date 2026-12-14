@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Configura Firewall de Windows y reserva URLACL para que WinCast reciba conexiones
     Miracast, Google Cast (mDNS/TLS 8009) y el Puente Universal QR (HTTP/WS 8088) desde la LAN
@@ -16,6 +16,8 @@ netsh http add urlacl url=http://+:8088/ sddl="D:(A;;GX;;;WD)"
 # 2. Reglas de Firewall entrantes (Perfil Privado)
 $rules = @(
     @{ Name = "WinCast - mDNS (UDP 5353)"; Protocol = "UDP"; Port = 5353 },
+    @{ Name = "WinCast - SSDP DIAL/DLNA (UDP 1900)"; Protocol = "UDP"; Port = 1900 },
+    @{ Name = "WinCast - DIAL/DLNA (TCP 8008)"; Protocol = "TCP"; Port = 8008 },
     @{ Name = "WinCast - Google Cast TLS (TCP 8009)"; Protocol = "TCP"; Port = 8009 },
     @{ Name = "WinCast - Puente Universal QR (TCP 8088)"; Protocol = "TCP"; Port = 8088 }
 )

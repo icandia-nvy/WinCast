@@ -19,6 +19,7 @@ public sealed class MiracastSessionAdapter : ICastSession
     public string InputControlSummary { get; private set; } = "UIBC: Verificando...";
     public IMediaPlaybackSource? MediaSource { get; }
     public string? WebViewerUrl => null;
+    public string? CustomUserAgent => null;
     public ReceptionMode CurrentMode { get; private set; }
 
     public event EventHandler<string>? Disconnected;

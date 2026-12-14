@@ -28,6 +28,7 @@ public sealed class WebRtcUniversalSession : ICastSession
     public string InputControlSummary => "UIBC: Solo Miracast";
     public IMediaPlaybackSource? MediaSource => null;
     public string? WebViewerUrl { get; }
+    public string? CustomUserAgent => null;
     public ReceptionMode CurrentMode { get; private set; }
 
     public event EventHandler<string>? Disconnected;

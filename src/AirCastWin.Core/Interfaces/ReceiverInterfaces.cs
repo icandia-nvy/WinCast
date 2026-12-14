@@ -15,8 +15,11 @@ public interface ICastSession : IDisposable
     /// <summary>Fuente de medios nativa WinRT (Miracast o Cast RTP decodificado).</summary>
     IMediaPlaybackSource? MediaSource { get; }
 
-    /// <summary>URL local de visor WebRTC (para sesiones del puente universal QR / Cast Web).</summary>
+    /// <summary>URL local o remota para visor WebView2 (puente QR WebRTC o YouTube TV DIAL).</summary>
     string? WebViewerUrl { get; }
+
+    /// <summary>User-Agent personalizado para WebView2 (ej. Smart TV para youtube.com/tv).</summary>
+    string? CustomUserAgent { get; }
 
     ReceptionMode CurrentMode { get; }
 

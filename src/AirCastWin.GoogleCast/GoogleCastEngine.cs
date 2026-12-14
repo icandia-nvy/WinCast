@@ -9,6 +9,7 @@ public sealed class GoogleCastEngine : IReceiverEngine
     private readonly MdnsAdvertiser _mdns;
     private readonly CastV2TlsServer _tlsServer;
     private readonly UniversalWebRtcBridge _webRtcBridge;
+    private readonly DialDlnaServer _dialDlnaServer;
     private readonly Func<int>? _globalActiveSessionCountProvider;
 
     private ConnectionPolicy _policy = new();
@@ -17,7 +18,15 @@ public sealed class GoogleCastEngine : IReceiverEngine
 
     public ReceiverProtocol Protocol => ReceiverProtocol.GoogleCast;
     public bool IsRunning { get; private set; }
-    public int ActiveSessionCount => _webRtcBridge.HasActiveSession ? 1 : 0;
+    public int ActiveSessionCount => (_webRtcBridge.HasActiveSession ? 1 : 0) + (_dialDlnaServer.HasActiveSession ? 1 : 0);
+
+    public DlnaPlaybackControl? DlnaPlaybackControl
+    {
+        get => _dialDlnaServer.PlaybackControl;
+        set => _dialDlnaServer.PlaybackControl = value;
+    }
+
+    public ICastSession CreateManualYouTubeSession() => _dialDlnaServer.CreateManualYouTubeSession();
 
     public event EventHandler<PendingConnectionRequest>? SessionConnecting;
     public event EventHandler<ICastSession>? SessionConnected;
@@ -41,10 +50,14 @@ public sealed class GoogleCastEngine : IReceiverEngine
         _mdns = new MdnsAdvertiser(Log);
         _tlsServer = new CastV2TlsServer(_authProvider, IsBusyBlocked, Log);
         _webRtcBridge = new UniversalWebRtcBridge(IsBusyBlocked, Log);
+        _dialDlnaServer = new DialDlnaServer(IsBusyBlocked, Log);
 
         _webRtcBridge.SessionConnecting += (_, r) => SessionConnecting?.Invoke(this, r);
         _webRtcBridge.SessionConnected += (_, s) => SessionConnected?.Invoke(this, s);
         _webRtcBridge.SessionDisconnected += (_, id) => SessionDisconnected?.Invoke(this, id);
+
+        _dialDlnaServer.SessionConnected += (_, s) => SessionConnected?.Invoke(this, s);
+        _dialDlnaServer.SessionDisconnected += (_, id) => SessionDisconnected?.Invoke(this, id);
     }
 
     private bool IsBusyBlocked()
@@ -72,13 +85,14 @@ public sealed class GoogleCastEngine : IReceiverEngine
             _mdns.Start(_friendlyName, _tlsServer.Port, _currentMode);
             _webRtcBridge.UpdateRequireApproval(policy.RequireApprovalForNewDevices);
             _webRtcBridge.Start(_friendlyName, _currentMode, 8088);
+            _dialDlnaServer.Start(_friendlyName, _currentMode, 8008);
 
             IsRunning = true;
             var status = new ReceiverStatus(
                 ReceiverProtocol.GoogleCast,
                 true,
                 true,
-                $"Google Cast (_googlecast._tcp:{_tlsServer.Port}) + QR Universal listos",
+                "YouTube TV (DIAL) + DLNA + QR HTTPS listos",
                 _webRtcBridge.LocalUrl,
                 _webRtcBridge.QrCodePng);
 
@@ -109,6 +123,7 @@ public sealed class GoogleCastEngine : IReceiverEngine
     public async Task ApplyReceptionModeAsync(ReceptionMode mode, CancellationToken ct = default)
     {
         _currentMode = mode;
+        _dialDlnaServer.UpdateReceptionMode(mode);
         if (IsRunning)
         {
             // Re-anunciar mDNS con capacidad actualizada (ca=5 video+audio vs ca=4 solo audio)
@@ -134,6 +149,7 @@ public sealed class GoogleCastEngine : IReceiverEngine
         _mdns.Stop();
         _tlsServer.Stop();
         _webRtcBridge.Stop();
+        _dialDlnaServer.Stop();
     }
 
     public ValueTask DisposeAsync()
@@ -142,6 +158,7 @@ public sealed class GoogleCastEngine : IReceiverEngine
         _mdns.Dispose();
         _tlsServer.Dispose();
         _webRtcBridge.Dispose();
+        _dialDlnaServer.Dispose();
         return ValueTask.CompletedTask;
     }
 

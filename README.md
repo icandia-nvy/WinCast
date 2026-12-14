@@ -8,7 +8,10 @@ Receptor inalámbrico ligero y de baja latencia para **Windows 10 / Windows 11**
 
 - **Multiprotocolo con selector interactivo:**
   - **Miracast nativo (`Windows.Media.Miracast`):** Conexión directa por Wi-Fi Direct y LAN (*MS-MICE*) con decodificación por hardware Direct3D 11 (`RealTimePlayback`) y soporte de retorno de entrada **UIBC** (teclado/mando cuando el emisor lo soporta).
-  - **Google Cast + Puente Universal QR:** Anuncio mDNS (`_googlecast._tcp`) en puerto `8009` + servidor local WebRTC por código QR en puerto `8088` usando la IP LAN real del equipo (compatible con Google Pixel, iPhone, iPad, Android y navegadores).
+  - **YouTube TV (DIAL) + DLNA MediaRenderer + QR HTTPS:**
+    - **YouTube (Android e iOS):** Aparece en el botón **Cast (`📺`)** de YouTube mediante SSDP/DIAL (puerto `8008`) y abre `youtube.com/tv` con *User-Agent* de Smart TV (incluye también acceso directo para vinculación por código de TV).
+    - **DLNA (`UPnP AVTransport`):** Recibe vídeos, música y flujos de apps como **VLC, Web Video Caster, Galería de Samsung, BubbleUPnP o Kodi** directamente en el reproductor acelerado por hardware.
+    - **Puente Universal QR (`https://<IP-LAN>:8088/`):** Conexión WebRTC segura sobre LAN para compartir pantalla desde otros PCs o cámara/audio desde móviles.
   - **Tarjetas interactivas:** Activa o desactiva cada protocolo con un clic directamente desde la pantalla de espera.
 
 - **4 Modos de recepción en vivo:**

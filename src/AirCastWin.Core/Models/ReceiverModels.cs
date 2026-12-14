@@ -11,7 +11,9 @@ public enum ReceiverProtocol
 {
     Miracast,
     GoogleCast,
-    WebRtcUniversal
+    WebRtcUniversal,
+    DialYouTube,
+    Dlna
 }
 
 public enum ReceptionMode

@@ -53,6 +53,7 @@ public sealed partial class MainWindow : Window
 
     private readonly List<AudioOutputDevice> _audioDevices = new();
     private string? _selectedAudioDeviceId;
+    private string? _defaultWebViewUserAgent;
 
     public MainWindow()
     {
@@ -111,6 +112,24 @@ public sealed partial class MainWindow : Window
 
         _googleCastEngine = new GoogleCastEngine(GetTotalActiveSessions);
         _googleCastEngine.OnApprovalRequestedAsync = RequestApprovalOnUiThreadAsync;
+        _googleCastEngine.DlnaPlaybackControl = new DlnaPlaybackControl(
+            PlayAsync: () => RunOnUiAsync(() => _mediaPlayer.Play()),
+            PauseAsync: () => RunOnUiAsync(() => _mediaPlayer.Pause()),
+            SeekAsync: pos => RunOnUiAsync(() => _mediaPlayer.PlaybackSession.Position = pos),
+            SetVolumeAsync: vol => RunOnUiAsync(() => _mediaPlayer.Volume = vol),
+            SetMuteAsync: mute => RunOnUiAsync(() => _mediaPlayer.IsMuted = mute),
+            GetState: () =>
+            {
+                var ps = _mediaPlayer.PlaybackSession;
+                string st = ps.PlaybackState switch
+                {
+                    MediaPlaybackState.Playing => "PLAYING",
+                    MediaPlaybackState.Paused => "PAUSED_PLAYBACK",
+                    MediaPlaybackState.Buffering or MediaPlaybackState.Opening => "TRANSITIONING",
+                    _ => "STOPPED"
+                };
+                return (st, ps.Position, ps.NaturalDuration, _mediaPlayer.Volume, _mediaPlayer.IsMuted);
+            });
 
         WireEngineEvents(_miracastEngine);
         WireEngineEvents(_googleCastEngine);
@@ -148,6 +167,20 @@ public sealed partial class MainWindow : Window
         _settings.BlockNewConnectionsWhenBusy = BlockBusyToggle.IsOn;
         _settings.RequireApprovalForNewDevices = RequireApprovalToggle.IsOn;
         AppSettingsService.Save(_settings);
+    }
+
+    private Task RunOnUiAsync(Action action)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            try { action(); tcs.TrySetResult(); }
+            catch (Exception ex) { tcs.TrySetException(ex); }
+        }))
+        {
+            tcs.TrySetResult();
+        }
+        return tcs.Task;
     }
 
     private int GetTotalActiveSessions() => _activeSession is null ? 0 : 1;
@@ -480,6 +513,8 @@ public sealed partial class MainWindow : Window
         ActiveProtocolBadge.Text = session.Protocol switch
         {
             ReceiverProtocol.Miracast => "Miracast",
+            ReceiverProtocol.DialYouTube => "YouTube TV",
+            ReceiverProtocol.Dlna => "DLNA",
             ReceiverProtocol.GoogleCast => "Google Cast",
             _ => "Cast QR"
         };
@@ -500,13 +535,18 @@ public sealed partial class MainWindow : Window
             _mediaPlayer.IsMuted = CurrentMode == ReceptionMode.VideoOnlyNoAudio;
             _mediaPlayer.Source = session.MediaSource;
             _mediaPlayer.Play();
-            _sessionWatchdog.Start();
+            if (session.Protocol == ReceiverProtocol.Miracast)
+            {
+                _sessionWatchdog.Start();
+            }
         }
         else if (!string.IsNullOrWhiteSpace(session.WebViewerUrl))
         {
             MiracastPlayerElement.Visibility = Visibility.Collapsed;
             UniversalWebViewer.Visibility = Visibility.Visible;
             await UniversalWebViewer.EnsureCoreWebView2Async();
+            _defaultWebViewUserAgent ??= UniversalWebViewer.CoreWebView2.Settings.UserAgent;
+            UniversalWebViewer.CoreWebView2.Settings.UserAgent = session.CustomUserAgent ?? _defaultWebViewUserAgent;
             UniversalWebViewer.Source = new Uri(session.WebViewerUrl);
         }
 
@@ -947,6 +987,12 @@ public sealed partial class MainWindow : Window
         {
             LastLogText.Text = "Permiso cancelado o no se pudo configurar el Firewall.";
         }
+    }
+
+    private async void OpenYouTubeTvButton_Click(object sender, RoutedEventArgs e)
+    {
+        var session = _googleCastEngine.CreateManualYouTubeSession();
+        await OnSessionConnectedAsync(session);
     }
 
     private async void DisconnectSessionButton_Click(object sender, RoutedEventArgs e)
