@@ -1,0 +1,9 @@
+bin/
+obj/
+dist/
+*.zip
+.vs/
+*.user
+*.suo
+*.log
+.agents/

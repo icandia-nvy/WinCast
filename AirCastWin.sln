@@ -1,0 +1,48 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{527BEFA0-0633-4F23-9535-1B8ED712C3C5}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AirCastWin.Core", "src\AirCastWin.Core\AirCastWin.Core.csproj", "{53C83988-3FBE-48A4-8D2D-23D3588C345D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AirCastWin.Miracast", "src\AirCastWin.Miracast\AirCastWin.Miracast.csproj", "{DFE54977-1502-4152-9772-128FE7874B38}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AirCastWin.GoogleCast", "src\AirCastWin.GoogleCast\AirCastWin.GoogleCast.csproj", "{83327E39-56DB-4B5B-AF9C-439B0DBB985D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AirCastWin.App", "src\AirCastWin.App\AirCastWin.App.csproj", "{934E7A67-087E-41B3-8F35-D1EE86B3E900}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{53C83988-3FBE-48A4-8D2D-23D3588C345D}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{53C83988-3FBE-48A4-8D2D-23D3588C345D}.Debug|Any CPU.Build.0 = Debug|x64
+		{53C83988-3FBE-48A4-8D2D-23D3588C345D}.Release|Any CPU.ActiveCfg = Release|x64
+		{53C83988-3FBE-48A4-8D2D-23D3588C345D}.Release|Any CPU.Build.0 = Release|x64
+		{DFE54977-1502-4152-9772-128FE7874B38}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{DFE54977-1502-4152-9772-128FE7874B38}.Debug|Any CPU.Build.0 = Debug|x64
+		{DFE54977-1502-4152-9772-128FE7874B38}.Release|Any CPU.ActiveCfg = Release|x64
+		{DFE54977-1502-4152-9772-128FE7874B38}.Release|Any CPU.Build.0 = Release|x64
+		{83327E39-56DB-4B5B-AF9C-439B0DBB985D}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{83327E39-56DB-4B5B-AF9C-439B0DBB985D}.Debug|Any CPU.Build.0 = Debug|x64
+		{83327E39-56DB-4B5B-AF9C-439B0DBB985D}.Release|Any CPU.ActiveCfg = Release|x64
+		{83327E39-56DB-4B5B-AF9C-439B0DBB985D}.Release|Any CPU.Build.0 = Release|x64
+		{934E7A67-087E-41B3-8F35-D1EE86B3E900}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{934E7A67-087E-41B3-8F35-D1EE86B3E900}.Debug|Any CPU.Build.0 = Debug|x64
+		{934E7A67-087E-41B3-8F35-D1EE86B3E900}.Release|Any CPU.ActiveCfg = Release|x64
+		{934E7A67-087E-41B3-8F35-D1EE86B3E900}.Release|Any CPU.Build.0 = Release|x64
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{53C83988-3FBE-48A4-8D2D-23D3588C345D} = {527BEFA0-0633-4F23-9535-1B8ED712C3C5}
+		{DFE54977-1502-4152-9772-128FE7874B38} = {527BEFA0-0633-4F23-9535-1B8ED712C3C5}
+		{83327E39-56DB-4B5B-AF9C-439B0DBB985D} = {527BEFA0-0633-4F23-9535-1B8ED712C3C5}
+		{934E7A67-087E-41B3-8F35-D1EE86B3E900} = {527BEFA0-0633-4F23-9535-1B8ED712C3C5}
+	EndGlobalSection
+EndGlobal

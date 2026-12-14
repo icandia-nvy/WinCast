@@ -1,0 +1,987 @@
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
+using AirCastWin.App.Services;
+using AirCastWin.Core.Interfaces;
+using AirCastWin.Core.Models;
+using AirCastWin.GoogleCast;
+using AirCastWin.Miracast;
+using Microsoft.UI;
+using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Devices.Enumeration;
+using Windows.Media.Devices;
+using Windows.Media.Playback;
+using Windows.Storage.Streams;
+using Windows.System;
+using WinRT.Interop;
+
+namespace AirCastWin.App;
+
+public sealed partial class MainWindow : Window
+{
+    [DllImport("user32.dll")]
+    private static extern int ShowCursor(bool bShow);
+
+    private readonly MiracastEngine _miracastEngine;
+    private readonly GoogleCastEngine _googleCastEngine;
+    private readonly MediaPlayer _mediaPlayer;
+    private readonly ScreenWakeLock _wakeLock = new();
+    private readonly DispatcherTimer _sessionWatchdog = new();
+    private readonly DispatcherTimer _hudHideTimer = new();
+    private readonly UserSettings _settings;
+
+    private AppWindow? _appWindow;
+    private ICastSession? _activeSession;
+    private TaskCompletionSource<bool>? _pendingApprovalTcs;
+    private PendingConnectionRequest? _pendingApprovalRequest;
+
+    private bool _isFullScreen;
+    private bool _isCompactOverlay;
+    private bool _isInitializing = true;
+    private bool _isCursorHidden;
+    private bool _hasPlayedFrames;
+    private int _videoRotationAngle;
+    private TimeSpan _lastPlaybackPosition = TimeSpan.Zero;
+    private int _stalledSeconds;
+    private readonly SemaphoreSlim _restartLock = new(1, 1);
+
+    private readonly List<AudioOutputDevice> _audioDevices = new();
+    private string? _selectedAudioDeviceId;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        // Fondo nativo MicaAlt de Windows 11 (con respaldo seguro en Windows 10)
+        try
+        {
+            SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt };
+        }
+        catch { }
+
+        _settings = AppSettingsService.Load();
+        _wakeLock.Acquire();
+
+        _sessionWatchdog.Interval = TimeSpan.FromSeconds(1);
+        _sessionWatchdog.Tick += SessionWatchdog_Tick;
+
+        _hudHideTimer.Interval = TimeSpan.FromMilliseconds(2500);
+        _hudHideTimer.Tick += HudHideTimer_Tick;
+
+        _mediaPlayer = new MediaPlayer
+        {
+            RealTimePlayback = true,
+            AutoPlay = true
+        };
+        _mediaPlayer.MediaOpened += (mp, args) =>
+        {
+            Trace("[MediaPlayer] MediaOpened!");
+            DispatcherQueue.TryEnqueue(() => LastLogText.Text = "Flujo de vídeo/audio abierto y reproduciendo.");
+        };
+        _mediaPlayer.MediaEnded += (mp, args) =>
+        {
+            Trace("[MediaPlayer] MediaEnded -> desconexión rápida.");
+            DispatcherQueue.TryEnqueue(() => { _ = ForceCloseActiveSessionAsync("El dispositivo finalizó la transmisión."); });
+        };
+        _mediaPlayer.MediaFailed += (mp, args) =>
+        {
+            Trace($"[MediaPlayer] MediaFailed: {args.Error} - {args.ErrorMessage} ({args.ExtendedErrorCode})");
+            DispatcherQueue.TryEnqueue(() => { _ = ForceCloseActiveSessionAsync($"Flujo interrumpido ({args.Error})."); });
+        };
+        _mediaPlayer.PlaybackSession.PlaybackStateChanged += (ps, _) =>
+        {
+            Trace($"[MediaPlayer] State = {ps.PlaybackState}");
+            if (ps.PlaybackState == MediaPlaybackState.Playing)
+            {
+                _hasPlayedFrames = true;
+                _stalledSeconds = 0;
+            }
+        };
+        MiracastPlayerElement.SetMediaPlayer(_mediaPlayer);
+
+        _miracastEngine = new MiracastEngine(GetTotalActiveSessions);
+        _miracastEngine.OnSessionAttachAsync = AttachSessionOnUiThreadAsync;
+        _miracastEngine.OnApprovalRequestedAsync = RequestApprovalOnUiThreadAsync;
+
+        _googleCastEngine = new GoogleCastEngine(GetTotalActiveSessions);
+        _googleCastEngine.OnApprovalRequestedAsync = RequestApprovalOnUiThreadAsync;
+
+        WireEngineEvents(_miracastEngine);
+        WireEngineEvents(_googleCastEngine);
+
+        InitializeAppWindow();
+        ApplySavedSettingsToUi();
+
+        this.Closed += MainWindow_Closed;
+        _isInitializing = false;
+
+        _ = InitializeAsync();
+    }
+
+    private void ApplySavedSettingsToUi()
+    {
+        FriendlyNameBox.Text = _settings.FriendlyName;
+        ReceiverNameHero.Text = _settings.FriendlyName;
+        MiracastCardToggle.IsOn = _settings.EnableMiracast;
+        CastCardToggle.IsOn = _settings.EnableGoogleCast;
+        BlockBusyToggle.IsOn = _settings.BlockNewConnectionsWhenBusy;
+        RequireApprovalToggle.IsOn = _settings.RequireApprovalForNewDevices;
+        ModeCombo.SelectedIndex = Math.Clamp((int)_settings.ReceptionMode, 0, 3);
+        _selectedAudioDeviceId = _settings.SelectedAudioDeviceId;
+    }
+
+    private void SaveCurrentSettings()
+    {
+        _settings.FriendlyName = string.IsNullOrWhiteSpace(FriendlyNameBox.Text)
+            ? Environment.MachineName
+            : FriendlyNameBox.Text.Trim();
+        _settings.EnableMiracast = MiracastCardToggle.IsOn;
+        _settings.EnableGoogleCast = CastCardToggle.IsOn;
+        _settings.ReceptionMode = CurrentMode;
+        _settings.SelectedAudioDeviceId = _selectedAudioDeviceId ?? string.Empty;
+        _settings.BlockNewConnectionsWhenBusy = BlockBusyToggle.IsOn;
+        _settings.RequireApprovalForNewDevices = RequireApprovalToggle.IsOn;
+        AppSettingsService.Save(_settings);
+    }
+
+    private int GetTotalActiveSessions() => _activeSession is null ? 0 : 1;
+
+    private void InitializeAppWindow()
+    {
+        var hwnd = WindowNative.GetWindowHandle(this);
+        var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
+        _appWindow = AppWindow.GetFromWindowId(windowId);
+        _appWindow.Title = "WinCast";
+        _appWindow.Resize(new Windows.Graphics.SizeInt32(1140, 720));
+
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+
+        if (_appWindow.TitleBar is { } tb)
+        {
+            tb.ButtonBackgroundColor = Colors.Transparent;
+            tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+            tb.ButtonForegroundColor = ColorHelper.FromArgb(255, 203, 213, 225);
+            tb.ButtonHoverBackgroundColor = ColorHelper.FromArgb(255, 30, 41, 59);
+            tb.ButtonHoverForegroundColor = Colors.White;
+        }
+    }
+
+    private static void Trace(string msg)
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "wincast-trace.log");
+            File.AppendAllText(path, $"[{DateTime.Now:HH:mm:ss.fff}] {msg}\n");
+        }
+        catch { }
+    }
+
+    private async Task InitializeAsync()
+    {
+        Trace("InitializeAsync start");
+        var audioTask = LoadAudioOutputDevicesAsync();
+        var enginesTask = RestartSelectedEnginesAsync();
+        var fwTask = CheckFirewallBannerAsync();
+        await Task.WhenAll(audioTask, enginesTask, fwTask);
+        Trace("InitializeAsync completed");
+    }
+
+    private async Task CheckFirewallBannerAsync()
+    {
+        bool ok = await FirewallHelper.AreRulesConfiguredAsync();
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            FirewallFixButton.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
+        });
+    }
+
+    private void WireEngineEvents(IReceiverEngine engine)
+    {
+        engine.StatusChanged += (_, status) => DispatcherQueue.TryEnqueue(() => UpdateStatusCard(status));
+        engine.LogMessage += (_, msg) =>
+        {
+            Trace(msg);
+            DispatcherQueue.TryEnqueue(() => LastLogText.Text = msg);
+        };
+        engine.SessionConnecting += (_, req) => DispatcherQueue.TryEnqueue(() => ShowConnectingOverlay(req));
+        engine.SessionConnected += (_, session) => DispatcherQueue.TryEnqueue(() => _ = OnSessionConnectedAsync(session));
+        engine.SessionDisconnected += (_, sessionId) => DispatcherQueue.TryEnqueue(() => OnSessionDisconnected(sessionId));
+    }
+
+    private void ShowConnectingOverlay(PendingConnectionRequest req)
+    {
+        if (_activeSession is not null) return;
+        ConnectingDeviceTitle.Text = $"Conectando con {req.DeviceName}...";
+        ConnectingSpinner.IsActive = true;
+        ConnectingOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void HideConnectingOverlay()
+    {
+        ConnectingSpinner.IsActive = false;
+        ConnectingOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private Task<bool> RequestApprovalOnUiThreadAsync(PendingConnectionRequest req)
+    {
+        if (_settings.TrustedDeviceIds.Contains(req.DeviceId, StringComparer.OrdinalIgnoreCase))
+        {
+            return Task.FromResult(true);
+        }
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _pendingApprovalTcs?.TrySetResult(false);
+            _pendingApprovalTcs = tcs;
+            _pendingApprovalRequest = req;
+
+            string proto = req.Protocol == ReceiverProtocol.Miracast ? "Miracast" : "Cast QR";
+            ApprovalDeviceText.Text = $"{req.DeviceName} ({proto}) quiere proyectar en esta pantalla.";
+            ApprovalOverlay.Visibility = Visibility.Visible;
+        });
+
+        return tcs.Task;
+    }
+
+    private void ApproveConnectionButton_Click(object sender, RoutedEventArgs e)
+    {
+        ApprovalOverlay.Visibility = Visibility.Collapsed;
+        if (_pendingApprovalRequest is not null &&
+            !_settings.TrustedDeviceIds.Contains(_pendingApprovalRequest.DeviceId, StringComparer.OrdinalIgnoreCase))
+        {
+            _settings.TrustedDeviceIds.Add(_pendingApprovalRequest.DeviceId);
+            SaveCurrentSettings();
+        }
+        _pendingApprovalTcs?.TrySetResult(true);
+        _pendingApprovalTcs = null;
+        _pendingApprovalRequest = null;
+    }
+
+    private void DenyConnectionButton_Click(object sender, RoutedEventArgs e)
+    {
+        ApprovalOverlay.Visibility = Visibility.Collapsed;
+        _pendingApprovalTcs?.TrySetResult(false);
+        _pendingApprovalTcs = null;
+        _pendingApprovalRequest = null;
+    }
+
+    private Task AttachSessionOnUiThreadAsync(ICastSession session)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool enqueued = DispatcherQueue.TryEnqueue(async () =>
+        {
+            try
+            {
+                await OnSessionConnectedAsync(session);
+                tcs.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                Trace($"AttachSessionOnUiThreadAsync error: {ex}");
+                tcs.TrySetException(ex);
+            }
+        });
+
+        if (!enqueued) tcs.TrySetResult();
+        return tcs.Task;
+    }
+
+    private async Task LoadAudioOutputDevicesAsync()
+    {
+        try
+        {
+            _audioDevices.Clear();
+            string defaultId = MediaDevice.GetDefaultAudioRenderId(AudioDeviceRole.Default);
+            var devices = await DeviceInformation.FindAllAsync(MediaDevice.GetAudioRenderSelector());
+
+            _audioDevices.Add(new AudioOutputDevice(string.Empty, "Salida predeterminada de Windows", true));
+            foreach (var dev in devices)
+            {
+                _audioDevices.Add(new AudioOutputDevice(dev.Id, dev.Name, dev.Id == defaultId));
+            }
+
+            AudioOutputCombo.ItemsSource = _audioDevices;
+
+            int savedIndex = 0;
+            if (!string.IsNullOrWhiteSpace(_selectedAudioDeviceId))
+            {
+                int idx = _audioDevices.FindIndex(d => d.Id == _selectedAudioDeviceId);
+                if (idx >= 0) savedIndex = idx;
+            }
+            AudioOutputCombo.SelectedIndex = savedIndex;
+        }
+        catch (Exception ex)
+        {
+            LastLogText.Text = $"Aviso enumerando dispositivos de audio: {ex.Message}";
+        }
+    }
+
+    private ConnectionPolicy CurrentPolicy => new()
+    {
+        AutoAccept = true,
+        BlockNewConnectionsWhenBusy = BlockBusyToggle.IsOn,
+        RequireApprovalForNewDevices = RequireApprovalToggle.IsOn,
+        RequirePin = false
+    };
+
+    private ReceptionMode CurrentMode => ModeCombo.SelectedIndex switch
+    {
+        0 => ReceptionMode.VideoAudioAndInputControl,
+        1 => ReceptionMode.VideoAndAudio,
+        2 => ReceptionMode.VideoOnlyNoAudio,
+        3 => ReceptionMode.AudioOnly,
+        _ => ReceptionMode.VideoAudioAndInputControl
+    };
+
+    private void SetCardLoading(bool miracastLoading, bool castLoading)
+    {
+        MiracastSpinner.IsActive = miracastLoading;
+        MiracastSpinner.Visibility = miracastLoading ? Visibility.Visible : Visibility.Collapsed;
+        CastSpinner.IsActive = castLoading;
+        CastSpinner.Visibility = castLoading ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task RestartSelectedEnginesAsync()
+    {
+        await _restartLock.WaitAsync();
+        try
+        {
+            var name = string.IsNullOrWhiteSpace(FriendlyNameBox.Text)
+                ? Environment.MachineName
+                : FriendlyNameBox.Text.Trim();
+
+            ReceiverNameHero.Text = name;
+
+            bool enableMiracast = MiracastCardToggle.IsOn;
+            bool enableGoogleCast = CastCardToggle.IsOn;
+            var policy = CurrentPolicy;
+            var mode = CurrentMode;
+
+            SetCardLoading(enableMiracast, enableGoogleCast);
+
+            var tasks = new List<Task>();
+
+            if (enableGoogleCast)
+            {
+                QrCard.Visibility = Visibility.Visible;
+                tasks.Add(Task.Run(async () =>
+                {
+                    Trace("Starting GoogleCastEngine...");
+                    var st = await _googleCastEngine.StartAsync(name, policy, mode);
+                    Trace($"GoogleCastEngine status: running={st.IsRunning} summary={st.Summary}");
+                }));
+            }
+            else
+            {
+                QrCard.Visibility = Visibility.Collapsed;
+                tasks.Add(_googleCastEngine.StopAsync());
+            }
+
+            if (enableMiracast)
+            {
+                tasks.Add(Task.Run(async () =>
+                {
+                    Trace("Starting MiracastEngine...");
+                    var st = await _miracastEngine.StartAsync(name, policy, mode);
+                    Trace($"MiracastEngine status: running={st.IsRunning} summary={st.Summary}");
+                }));
+            }
+            else
+            {
+                tasks.Add(_miracastEngine.StopAsync());
+            }
+
+            await Task.WhenAll(tasks);
+            SetCardLoading(false, false);
+        }
+        finally
+        {
+            _restartLock.Release();
+        }
+    }
+
+    private async void UpdateStatusCard(ReceiverStatus status)
+    {
+        var dotBrush = new SolidColorBrush(status.IsRunning
+            ? ColorHelper.FromArgb(255, 34, 197, 94)
+            : status.IsSupported
+                ? ColorHelper.FromArgb(255, 100, 116, 139)
+                : ColorHelper.FromArgb(255, 239, 68, 68));
+
+        var activeBorder = new SolidColorBrush(ColorHelper.FromArgb(255, 35, 60, 94));
+        var idleBorder = new SolidColorBrush(ColorHelper.FromArgb(255, 31, 45, 69));
+
+        if (status.Protocol == ReceiverProtocol.Miracast)
+        {
+            MiracastDot.Fill = dotBrush;
+            MiracastStatusText.Text = status.Summary;
+            MiracastCard.BorderBrush = status.IsRunning ? activeBorder : idleBorder;
+        }
+        else
+        {
+            CastDot.Fill = dotBrush;
+            CastStatusText.Text = status.Summary;
+            CastCard.BorderBrush = status.IsRunning ? activeBorder : idleBorder;
+
+            if (!string.IsNullOrWhiteSpace(status.LocalUrl))
+            {
+                QrUrlText.Text = status.LocalUrl;
+            }
+
+            if (status.QrCodePng is { Length: > 0 })
+            {
+                await SetQrImageAsync(status.QrCodePng);
+            }
+        }
+    }
+
+    private async Task SetQrImageAsync(byte[] pngBytes)
+    {
+        using var stream = new InMemoryRandomAccessStream();
+        await stream.WriteAsync(pngBytes.AsBuffer());
+        stream.Seek(0);
+
+        var bitmap = new BitmapImage();
+        await bitmap.SetSourceAsync(stream);
+        QrImage.Source = bitmap;
+    }
+
+    private async Task OnSessionConnectedAsync(ICastSession session)
+    {
+        HideConnectingOverlay();
+
+        if (CurrentPolicy.BlockNewConnectionsWhenBusy && _activeSession is not null)
+        {
+            LastLogText.Text = $"Sesión entrante de '{session.DeviceName}' bloqueada (receptor ocupado).";
+            await session.DisconnectAsync();
+            return;
+        }
+
+        if (_activeSession is not null)
+        {
+            await _activeSession.DisconnectAsync();
+        }
+
+        _activeSession = session;
+        _videoRotationAngle = 0;
+        VideoRotateTransform.Angle = 0;
+
+        ActiveDeviceLabel.Text = session.DeviceName;
+        AudioOnlyDeviceText.Text = session.DeviceName;
+        HeaderStateBadge.Text = $"Conectado • {session.DeviceName}";
+        ActiveProtocolBadge.Text = session.Protocol switch
+        {
+            ReceiverProtocol.Miracast => "Miracast",
+            ReceiverProtocol.GoogleCast => "Google Cast",
+            _ => "Cast QR"
+        };
+
+        UpdateUibcBadge(session);
+
+        IdleStage.Visibility = Visibility.Collapsed;
+        ActiveStage.Visibility = Visibility.Visible;
+
+        if (session.MediaSource is not null)
+        {
+            UniversalWebViewer.Visibility = Visibility.Collapsed;
+            MiracastPlayerElement.Visibility = Visibility.Visible;
+            await ApplySelectedAudioDeviceAsync();
+            _hasPlayedFrames = false;
+            _stalledSeconds = 0;
+            _lastPlaybackPosition = TimeSpan.Zero;
+            _mediaPlayer.IsMuted = CurrentMode == ReceptionMode.VideoOnlyNoAudio;
+            _mediaPlayer.Source = session.MediaSource;
+            _mediaPlayer.Play();
+            _sessionWatchdog.Start();
+        }
+        else if (!string.IsNullOrWhiteSpace(session.WebViewerUrl))
+        {
+            MiracastPlayerElement.Visibility = Visibility.Collapsed;
+            UniversalWebViewer.Visibility = Visibility.Visible;
+            await UniversalWebViewer.EnsureCoreWebView2Async();
+            UniversalWebViewer.Source = new Uri(session.WebViewerUrl);
+        }
+
+        ApplyActiveStageVisualMode(CurrentMode);
+        ShowHudTemporarily();
+        LastLogText.Text = $"Conectado a '{session.DeviceName}' ({ActiveProtocolBadge.Text}) — {session.InputControlSummary}";
+    }
+
+    private void UpdateUibcBadge(ICastSession session)
+    {
+        UibcBadgeText.Text = session.InputControlSummary;
+
+        switch (session.InputControlStatus)
+        {
+            case InputControlState.Active:
+                UibcBadgeBorder.Background = new SolidColorBrush(ColorHelper.FromArgb(255, 16, 42, 30));
+                UibcBadgeText.Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 74, 222, 128));
+                break;
+            case InputControlState.DisabledByUser:
+                UibcBadgeBorder.Background = new SolidColorBrush(ColorHelper.FromArgb(255, 42, 33, 16));
+                UibcBadgeText.Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 251, 191, 36));
+                break;
+            default:
+                UibcBadgeBorder.Background = new SolidColorBrush(ColorHelper.FromArgb(255, 23, 32, 48));
+                UibcBadgeText.Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 203, 213, 225));
+                break;
+        }
+    }
+
+    private void ShowHudTemporarily()
+    {
+        RestoreCursor();
+        ActiveHud.Opacity = 1;
+        ActiveHud.IsHitTestVisible = true;
+        _hudHideTimer.Stop();
+        if (_activeSession is not null)
+        {
+            _hudHideTimer.Start();
+        }
+    }
+
+    private void HudHideTimer_Tick(object? sender, object e)
+    {
+        _hudHideTimer.Stop();
+        if (_activeSession is null) return;
+
+        // Ocultar HUD y desactivar HitTest para evitar bloquear clics (Pitfall 3 de AirShow)
+        ActiveHud.Opacity = 0;
+        ActiveHud.IsHitTestVisible = false;
+
+        if (_isFullScreen && CurrentMode != ReceptionMode.AudioOnly)
+        {
+            HideCursor();
+        }
+    }
+
+    private void HideCursor()
+    {
+        if (_isCursorHidden) return;
+        _isCursorHidden = true;
+        ShowCursor(false);
+    }
+
+    private void RestoreCursor()
+    {
+        if (!_isCursorHidden) return;
+        _isCursorHidden = false;
+        ShowCursor(true);
+    }
+
+    private void ActiveStage_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        ShowHudTemporarily();
+    }
+
+    private void ActiveStage_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        RestoreCursor();
+    }
+
+    private void SessionWatchdog_Tick(object? sender, object e)
+    {
+        if (_activeSession is null || _activeSession.MediaSource is null)
+        {
+            _sessionWatchdog.Stop();
+            return;
+        }
+
+        var ps = _mediaPlayer.PlaybackSession;
+        var state = ps.PlaybackState;
+        var pos = ps.Position;
+
+        if (state == MediaPlaybackState.Playing && pos > _lastPlaybackPosition)
+        {
+            _hasPlayedFrames = true;
+            _lastPlaybackPosition = pos;
+            _stalledSeconds = 0;
+            return;
+        }
+
+        if (_hasPlayedFrames)
+        {
+            _stalledSeconds++;
+            if (state == MediaPlaybackState.None || _stalledSeconds >= 3)
+            {
+                Trace($"[Watchdog] Flujo detenido (state={state}, stalled={_stalledSeconds}s). Cerrando sesión...");
+                _ = ForceCloseActiveSessionAsync("Dispositivo desconectado (detección rápida).");
+            }
+        }
+    }
+
+    private Task ForceCloseActiveSessionAsync(string reason)
+    {
+        var session = _activeSession;
+        if (session is null) return Task.CompletedTask;
+
+        var sid = session.SessionId;
+        OnSessionDisconnected(sid, reason);
+
+        _ = Task.Run(async () =>
+        {
+            try { await session.DisconnectAsync(); } catch { }
+        });
+
+        return Task.CompletedTask;
+    }
+
+    private void OnSessionDisconnected(string sessionId, string? reason = null)
+    {
+        HideConnectingOverlay();
+        if (_activeSession is null || _activeSession.SessionId != sessionId) return;
+
+        _sessionWatchdog.Stop();
+        _hudHideTimer.Stop();
+        RestoreCursor();
+        _hasPlayedFrames = false;
+        _stalledSeconds = 0;
+
+        _mediaPlayer.Pause();
+        _mediaPlayer.Source = null;
+        if (UniversalWebViewer.CoreWebView2 is not null)
+        {
+            UniversalWebViewer.Source = new Uri("about:blank");
+        }
+
+        _activeSession = null;
+        HeaderStateBadge.Text = "En espera";
+        ActiveStage.Visibility = Visibility.Collapsed;
+        AudioOnlyOverlay.Visibility = Visibility.Collapsed;
+        MutedBadgeBorder.Visibility = Visibility.Collapsed;
+        IdleStage.Visibility = Visibility.Visible;
+        LastLogText.Text = reason ?? "Dispositivo desconectado. Esperando nueva conexión...";
+    }
+
+    private void ApplyActiveStageVisualMode(ReceptionMode mode)
+    {
+        if (_activeSession is null) return;
+
+        bool audioOnly = mode == ReceptionMode.AudioOnly;
+        bool muteAudio = mode == ReceptionMode.VideoOnlyNoAudio;
+
+        AudioOnlyOverlay.Visibility = audioOnly ? Visibility.Visible : Visibility.Collapsed;
+        MutedBadgeBorder.Visibility = muteAudio ? Visibility.Visible : Visibility.Collapsed;
+        QuickMuteIcon.Glyph = muteAudio ? "\uE74F" : "\uE767";
+
+        if (_activeSession.MediaSource is not null)
+        {
+            _mediaPlayer.IsMuted = muteAudio;
+            MiracastPlayerElement.Visibility = audioOnly ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        UpdateUibcBadge(_activeSession);
+    }
+
+    private async Task ApplySelectedAudioDeviceAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedAudioDeviceId))
+        {
+            _mediaPlayer.AudioDevice = null;
+            return;
+        }
+
+        try
+        {
+            var dev = await DeviceInformation.CreateFromIdAsync(_selectedAudioDeviceId);
+            _mediaPlayer.AudioDevice = dev;
+        }
+        catch (Exception ex)
+        {
+            LastLogText.Text = $"No se pudo asignar la salida de audio: {ex.Message}";
+        }
+    }
+
+    private void ToggleFullScreen(bool? forceState = null)
+    {
+        if (_appWindow is null) return;
+
+        bool target = forceState ?? !_isFullScreen;
+        if (target == _isFullScreen) return;
+
+        _isFullScreen = target;
+        if (_isFullScreen) _isCompactOverlay = false;
+
+        _appWindow.SetPresenter(_isFullScreen
+            ? AppWindowPresenterKind.FullScreen
+            : AppWindowPresenterKind.Overlapped);
+
+        TopToolbar.Visibility = _isFullScreen ? Visibility.Collapsed : Visibility.Visible;
+        BottomStatusBar.Visibility = _isFullScreen ? Visibility.Collapsed : Visibility.Visible;
+        HudExitFsButton.Visibility = _isFullScreen ? Visibility.Visible : Visibility.Collapsed;
+
+        FullScreenIcon.Glyph = _isFullScreen ? "\uE73F" : "\uE740";
+        FullScreenLabel.Text = _isFullScreen ? "Salir" : "F11";
+
+        if (_isFullScreen)
+        {
+            ShowHudTemporarily();
+        }
+        else
+        {
+            RestoreCursor();
+        }
+    }
+
+    private void ToggleCompactOverlay()
+    {
+        if (_appWindow is null) return;
+
+        _isCompactOverlay = !_isCompactOverlay;
+        if (_isCompactOverlay)
+        {
+            _isFullScreen = false;
+            _appWindow.SetPresenter(AppWindowPresenterKind.CompactOverlay);
+            TopToolbar.Visibility = Visibility.Collapsed;
+            BottomStatusBar.Visibility = Visibility.Collapsed;
+            HudExitFsButton.Visibility = Visibility.Collapsed;
+            ShowHudTemporarily();
+        }
+        else
+        {
+            _appWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+            TopToolbar.Visibility = Visibility.Visible;
+            BottomStatusBar.Visibility = Visibility.Visible;
+            RestoreCursor();
+        }
+    }
+
+    private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 880;
+        if (compact)
+        {
+            Grid.SetColumn(QrCard, 0);
+            Grid.SetRow(QrCard, 1);
+            IdleColRight.Width = new GridLength(0);
+            SettingsLabel.Visibility = Visibility.Collapsed;
+            PipTopLabel.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            Grid.SetColumn(QrCard, 1);
+            Grid.SetRow(QrCard, 0);
+            IdleColRight.Width = GridLength.Auto;
+            SettingsLabel.Visibility = Visibility.Visible;
+            PipTopLabel.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.F11)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            if (_isFullScreen)
+            {
+                ToggleFullScreen(false);
+                e.Handled = true;
+            }
+            else if (_isCompactOverlay)
+            {
+                ToggleCompactOverlay();
+                e.Handled = true;
+            }
+        }
+        else if (e.Key == VirtualKey.P &&
+                 (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+        {
+            ToggleCompactOverlay();
+            e.Handled = true;
+        }
+    }
+
+    private void StageArea_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (_activeSession is not null)
+        {
+            ToggleFullScreen();
+        }
+    }
+
+    private void FullScreenButton_Click(object sender, RoutedEventArgs e) => ToggleFullScreen();
+    private void PipButton_Click(object sender, RoutedEventArgs e) => ToggleCompactOverlay();
+
+    private void RotateVideoButton_Click(object sender, RoutedEventArgs e)
+    {
+        _videoRotationAngle = (_videoRotationAngle + 90) % 360;
+        VideoRotateTransform.Angle = _videoRotationAngle;
+        ShowHudTemporarily();
+    }
+
+    private void ToggleStretchButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool isUniform = MiracastPlayerElement.Stretch == Stretch.Uniform;
+        MiracastPlayerElement.Stretch = isUniform ? Stretch.UniformToFill : Stretch.Uniform;
+        StretchIcon.Glyph = isUniform ? "\uE73F" : "\uE9A6";
+        ShowHudTemporarily();
+    }
+
+    private void QuickMuteButton_Click(object sender, RoutedEventArgs e)
+    {
+        ModeCombo.SelectedIndex = CurrentMode == ReceptionMode.VideoOnlyNoAudio ? 1 : 2;
+        ShowHudTemporarily();
+    }
+
+    private void ProtocolCard_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Border border)
+        {
+            border.Background = new SolidColorBrush(ColorHelper.FromArgb(235, 22, 33, 52));
+            border.BorderBrush = new SolidColorBrush(ColorHelper.FromArgb(140, 56, 189, 248));
+        }
+    }
+
+    private void ProtocolCard_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Border border)
+        {
+            border.Background = new SolidColorBrush(ColorHelper.FromArgb(217, 15, 22, 36));
+            border.BorderBrush = new SolidColorBrush(ColorHelper.FromArgb(255, 35, 60, 94));
+        }
+    }
+
+    private void MiracastCard_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (e.OriginalSource is FrameworkElement fe && IsInsideToggleSwitch(fe)) return;
+        MiracastCardToggle.IsOn = !MiracastCardToggle.IsOn;
+    }
+
+    private void CastCard_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (e.OriginalSource is FrameworkElement fe && IsInsideToggleSwitch(fe)) return;
+        CastCardToggle.IsOn = !CastCardToggle.IsOn;
+    }
+
+    private static bool IsInsideToggleSwitch(DependencyObject? element)
+    {
+        while (element is not null)
+        {
+            if (element is ToggleSwitch) return true;
+            element = VisualTreeHelper.GetParent(element);
+        }
+        return false;
+    }
+
+    private async void ProtocolCardToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+        SaveCurrentSettings();
+        await RestartSelectedEnginesAsync();
+    }
+
+    private async void ModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        SaveCurrentSettings();
+        var mode = CurrentMode;
+        await _miracastEngine.ApplyReceptionModeAsync(mode);
+        await _googleCastEngine.ApplyReceptionModeAsync(mode);
+        ApplyActiveStageVisualMode(mode);
+    }
+
+    private async void AudioOutputCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        if (AudioOutputCombo.SelectedItem is AudioOutputDevice dev)
+        {
+            _selectedAudioDeviceId = dev.Id;
+            SaveCurrentSettings();
+            await ApplySelectedAudioDeviceAsync();
+            LastLogText.Text = $"Salida de audio seleccionada: {dev.Name}";
+        }
+    }
+
+    private void BlockBusyToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+        SaveCurrentSettings();
+        var policy = CurrentPolicy;
+        _miracastEngine.UpdatePolicy(policy);
+        _googleCastEngine.UpdatePolicy(policy);
+    }
+
+    private void RequireApprovalToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+        SaveCurrentSettings();
+        var policy = CurrentPolicy;
+        _miracastEngine.UpdatePolicy(policy);
+        _googleCastEngine.UpdatePolicy(policy);
+    }
+
+    private void ClearTrustedButton_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.TrustedDeviceIds.Clear();
+        SaveCurrentSettings();
+        LastLogText.Text = "Lista de dispositivos recordados borrada.";
+    }
+
+    private async void ApplyNameButton_Click(object sender, RoutedEventArgs e)
+    {
+        SaveCurrentSettings();
+        await RestartSelectedEnginesAsync();
+    }
+
+    private async void FirewallFixButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool ok = await Task.Run(FirewallHelper.LaunchFirewallSetupElevated);
+        if (ok)
+        {
+            FirewallFixButton.Visibility = Visibility.Collapsed;
+            LastLogText.Text = "Reglas de Firewall configuradas correctamente.";
+        }
+        else
+        {
+            LastLogText.Text = "Permiso cancelado o no se pudo configurar el Firewall.";
+        }
+    }
+
+    private async void DisconnectSessionButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ForceCloseActiveSessionAsync("Sesión desconectada por el usuario.");
+    }
+
+    private void ReturnToVideoButton_Click(object sender, RoutedEventArgs e)
+    {
+        ModeCombo.SelectedIndex = 0;
+    }
+
+    private void MainWindow_Closed(object sender, WindowEventArgs args)
+    {
+        SaveCurrentSettings();
+        RestoreCursor();
+        try { _appWindow?.Hide(); } catch { }
+        _sessionWatchdog.Stop();
+        _hudHideTimer.Stop();
+        _wakeLock.Dispose();
+
+        try
+        {
+            _mediaPlayer.Pause();
+            _mediaPlayer.Source = null;
+        }
+        catch { }
+
+        var cleanup = Task.Run(async () =>
+        {
+            try { await _googleCastEngine.DisposeAsync(); } catch { }
+            try { await _miracastEngine.DisposeAsync(); } catch { }
+        });
+
+        cleanup.Wait(TimeSpan.FromMilliseconds(250));
+        Environment.Exit(0);
+    }
+}
