@@ -44,7 +44,12 @@ public sealed partial class MainWindow : Window
     private bool _isFullScreen;
     private bool _isCompactOverlay;
     private bool _isInitializing = true;
-    private bool _isCursorHidden;
+    private bool _isHudVisible;
+    private bool _isDraggingGear;
+    private bool _gearMovedDuringDrag;
+    private Windows.Foundation.Point _gearDragStartPoint;
+    private double _gearStartX;
+    private double _gearStartY;
     private bool _hasPlayedFrames;
     private int _videoRotationAngle;
     private TimeSpan _lastPlaybackPosition = TimeSpan.Zero;
@@ -72,7 +77,7 @@ public sealed partial class MainWindow : Window
         _sessionWatchdog.Interval = TimeSpan.FromSeconds(1);
         _sessionWatchdog.Tick += SessionWatchdog_Tick;
 
-        _hudHideTimer.Interval = TimeSpan.FromMilliseconds(2500);
+        _hudHideTimer.Interval = TimeSpan.FromMilliseconds(4000);
         _hudHideTimer.Tick += HudHideTimer_Tick;
 
         _mediaPlayer = new MediaPlayer
@@ -82,8 +87,13 @@ public sealed partial class MainWindow : Window
         };
         _mediaPlayer.MediaOpened += (mp, args) =>
         {
-            Trace("[MediaPlayer] MediaOpened!");
-            DispatcherQueue.TryEnqueue(() => LastLogText.Text = "Flujo de vídeo/audio abierto y reproduciendo.");
+            Trace("[MediaPlayer] MediaOpened -> invocando Play()");
+            try { mp.Play(); } catch { }
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                try { _mediaPlayer.Play(); } catch { }
+                LastLogText.Text = "Flujo de vídeo/audio abierto y reproduciendo.";
+            });
         };
         _mediaPlayer.MediaEnded += (mp, args) =>
         {
@@ -461,8 +471,13 @@ public sealed partial class MainWindow : Window
         else
         {
             CastDot.Fill = dotBrush;
-            CastStatusText.Text = status.Summary;
+            YouTubeDot.Fill = dotBrush;
+            CastStatusText.Text = status.IsRunning ? "DLNA MediaRenderer + QR HTTPS listos" : status.Summary;
+            YouTubeStatusText.Text = status.IsRunning
+                ? "Visible en botón Cast de YouTube • Clic para abrir Código TV"
+                : "Activa DLNA & QR para anunciar YouTube TV en red (o clic para abrir)";
             CastCard.BorderBrush = status.IsRunning ? activeBorder : idleBorder;
+            YouTubeCard.BorderBrush = status.IsRunning ? activeBorder : idleBorder;
 
             if (!string.IsNullOrWhiteSpace(status.LocalUrl))
             {
@@ -532,6 +547,8 @@ public sealed partial class MainWindow : Window
             _hasPlayedFrames = false;
             _stalledSeconds = 0;
             _lastPlaybackPosition = TimeSpan.Zero;
+            _mediaPlayer.AutoPlay = true;
+            _mediaPlayer.RealTimePlayback = true;
             _mediaPlayer.IsMuted = CurrentMode == ReceptionMode.VideoOnlyNoAudio;
             _mediaPlayer.Source = session.MediaSource;
             _mediaPlayer.Play();
@@ -551,7 +568,9 @@ public sealed partial class MainWindow : Window
         }
 
         ApplyActiveStageVisualMode(CurrentMode);
-        ShowHudTemporarily();
+        // Siempre inicia compacto (solo icono de tuerca flotante visible hasta que el usuario haga clic)
+        FloatingGearHandle.Visibility = Visibility.Visible;
+        HideHud();
         LastLogText.Text = $"Conectado a '{session.DeviceName}' ({ActiveProtocolBadge.Text}) — {session.InputControlSummary}";
     }
 
@@ -578,54 +597,114 @@ public sealed partial class MainWindow : Window
 
     private void ShowHudTemporarily()
     {
-        RestoreCursor();
-        ActiveHud.Opacity = 1;
-        ActiveHud.IsHitTestVisible = true;
+        _isHudVisible = true;
+        ActiveHud.Visibility = Visibility.Visible;
+        FloatingGearHandle.Visibility = Visibility.Visible;
         _hudHideTimer.Stop();
-        if (_activeSession is not null)
+    }
+
+    private void HideHud()
+    {
+        _hudHideTimer.Stop();
+        _isHudVisible = false;
+        ActiveHud.Visibility = Visibility.Collapsed;
+        FloatingGearHandle.Visibility = _activeSession is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ToggleHud()
+    {
+        if (_activeSession is null) return;
+        if (_isHudVisible) HideHud();
+        else ShowHudTemporarily();
+    }
+
+    private void CollapseHudButton_Click(object sender, RoutedEventArgs e) => HideHud();
+
+    private void FloatingGear_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        FloatingGearHandle.Opacity = 1.0;
+    }
+
+    private void FloatingGear_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingGear) FloatingGearHandle.Opacity = 0.65;
+    }
+
+    private void FloatingGear_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _isDraggingGear = true;
+        _gearMovedDuringDrag = false;
+        _gearDragStartPoint = e.GetCurrentPoint(ActiveStage).Position;
+        _gearStartX = FloatingGearTransform.X;
+        _gearStartY = FloatingGearTransform.Y;
+        FloatingGearHandle.CapturePointer(e.Pointer);
+        FloatingGearHandle.Opacity = 1.0;
+        e.Handled = true;
+    }
+
+    private void FloatingGear_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingGear) return;
+        var current = e.GetCurrentPoint(ActiveStage).Position;
+        double dx = current.X - _gearDragStartPoint.X;
+        double dy = current.Y - _gearDragStartPoint.Y;
+
+        if (!_gearMovedDuringDrag && (Math.Abs(dx) > 5 || Math.Abs(dy) > 5))
         {
-            _hudHideTimer.Start();
+            _gearMovedDuringDrag = true;
         }
+
+        if (_gearMovedDuringDrag)
+        {
+            double maxLeft = -(ActiveStage.ActualWidth - FloatingGearHandle.Width - 32);
+            double maxDown = ActiveStage.ActualHeight - FloatingGearHandle.Height - 32;
+            FloatingGearTransform.X = Math.Clamp(_gearStartX + dx, Math.Min(0, maxLeft), 0);
+            FloatingGearTransform.Y = Math.Clamp(_gearStartY + dy, 0, Math.Max(0, maxDown));
+        }
+        e.Handled = true;
+    }
+
+    private void FloatingGear_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingGear) return;
+        _isDraggingGear = false;
+        FloatingGearHandle.ReleasePointerCapture(e.Pointer);
+
+        if (!_gearMovedDuringDrag)
+        {
+            ToggleHud();
+        }
+        e.Handled = true;
     }
 
     private void HudHideTimer_Tick(object? sender, object e)
     {
         _hudHideTimer.Stop();
-        if (_activeSession is null) return;
+    }
 
-        // Ocultar HUD y desactivar HitTest para evitar bloquear clics (Pitfall 3 de AirShow)
-        ActiveHud.Opacity = 0;
-        ActiveHud.IsHitTestVisible = false;
+    private void RestoreCursor() { }
 
-        if (_isFullScreen && CurrentMode != ReceptionMode.AudioOnly)
+    private void ActiveStage_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (_activeSession is null || !_isHudVisible) return;
+        if (e.OriginalSource is DependencyObject dep &&
+            (IsInsideElement(dep, ActiveHud) || IsInsideElement(dep, FloatingGearHandle))) return;
+        HideHud();
+    }
+
+    private static bool IsInsideElement(DependencyObject? element, DependencyObject target)
+    {
+        while (element is not null)
         {
-            HideCursor();
+            if (ReferenceEquals(element, target)) return true;
+            element = VisualTreeHelper.GetParent(element);
         }
+        return false;
     }
 
-    private void HideCursor()
-    {
-        if (_isCursorHidden) return;
-        _isCursorHidden = true;
-        ShowCursor(false);
-    }
+    private void ActiveStage_PointerMoved(object sender, PointerRoutedEventArgs e) { }
 
-    private void RestoreCursor()
-    {
-        if (!_isCursorHidden) return;
-        _isCursorHidden = false;
-        ShowCursor(true);
-    }
-
-    private void ActiveStage_PointerMoved(object sender, PointerRoutedEventArgs e)
-    {
-        ShowHudTemporarily();
-    }
-
-    private void ActiveStage_PointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        RestoreCursor();
-    }
+    private void ActiveStage_PointerExited(object sender, PointerRoutedEventArgs e) { }
 
     private void SessionWatchdog_Tick(object? sender, object e)
     {
@@ -685,7 +764,6 @@ public sealed partial class MainWindow : Window
         _hasPlayedFrames = false;
         _stalledSeconds = 0;
 
-        _mediaPlayer.Pause();
         _mediaPlayer.Source = null;
         if (UniversalWebViewer.CoreWebView2 is not null)
         {
@@ -695,6 +773,8 @@ public sealed partial class MainWindow : Window
         _activeSession = null;
         HeaderStateBadge.Text = "En espera";
         ActiveStage.Visibility = Visibility.Collapsed;
+        FloatingGearHandle.Visibility = Visibility.Collapsed;
+        ActiveHud.Visibility = Visibility.Collapsed;
         AudioOnlyOverlay.Visibility = Visibility.Collapsed;
         MutedBadgeBorder.Visibility = Visibility.Collapsed;
         IdleStage.Visibility = Visibility.Visible;
@@ -763,11 +843,7 @@ public sealed partial class MainWindow : Window
 
         if (_isFullScreen)
         {
-            ShowHudTemporarily();
-        }
-        else
-        {
-            RestoreCursor();
+            HideHud();
         }
     }
 
@@ -783,7 +859,7 @@ public sealed partial class MainWindow : Window
             TopToolbar.Visibility = Visibility.Collapsed;
             BottomStatusBar.Visibility = Visibility.Collapsed;
             HudExitFsButton.Visibility = Visibility.Collapsed;
-            ShowHudTemporarily();
+            HideHud();
         }
         else
         {
@@ -845,10 +921,10 @@ public sealed partial class MainWindow : Window
 
     private void StageArea_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (_activeSession is not null)
-        {
-            ToggleFullScreen();
-        }
+        if (_activeSession is null) return;
+        if (e.OriginalSource is DependencyObject dep &&
+            (IsInsideElement(dep, FloatingGearHandle) || IsInsideElement(dep, ActiveHud))) return;
+        ToggleFullScreen();
     }
 
     private void FullScreenButton_Click(object sender, RoutedEventArgs e) => ToggleFullScreen();
@@ -989,7 +1065,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OpenYouTubeTvButton_Click(object sender, RoutedEventArgs e)
+    private async void YouTubeCard_Tapped(object sender, TappedRoutedEventArgs e)
     {
         var session = _googleCastEngine.CreateManualYouTubeSession();
         await OnSessionConnectedAsync(session);
@@ -1023,11 +1099,12 @@ public sealed partial class MainWindow : Window
 
         var cleanup = Task.Run(async () =>
         {
-            try { await _googleCastEngine.DisposeAsync(); } catch { }
+            // Priorizar el cierre limpio de Miracast para que Windows libere CastSrv.exe sin residuos
             try { await _miracastEngine.DisposeAsync(); } catch { }
+            try { await _googleCastEngine.DisposeAsync(); } catch { }
         });
 
-        cleanup.Wait(TimeSpan.FromMilliseconds(250));
+        cleanup.Wait(TimeSpan.FromMilliseconds(800));
         Environment.Exit(0);
     }
 }

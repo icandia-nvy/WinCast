@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Configura Firewall de Windows y reserva URLACL para que WinCast reciba conexiones
     Miracast, Google Cast (mDNS/TLS 8009) y el Puente Universal QR (HTTP/WS 8088) desde la LAN
@@ -13,7 +13,10 @@ Write-Host "Configurando reglas de red para WinCast..." -ForegroundColor Cyan
 netsh http delete urlacl url=http://+:8088/ 2>$null | Out-Null
 netsh http add urlacl url=http://+:8088/ sddl="D:(A;;GX;;;WD)"
 
-# 2. Reglas de Firewall entrantes (Perfil Privado)
+# 2. Eliminar posibles reglas de bloqueo en perfil Publico (Wi-Fi Direct Miracast usa perfil Publico)
+Get-NetFirewallRule | Where-Object { $_.DisplayName -match '^WinCast$' -and $_.Action -eq 'Block' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+
+# 3. Reglas de Firewall entrantes (Perfil Privado)
 $rules = @(
     @{ Name = "WinCast - mDNS (UDP 5353)"; Protocol = "UDP"; Port = 5353 },
     @{ Name = "WinCast - SSDP DIAL/DLNA (UDP 1900)"; Protocol = "UDP"; Port = 1900 },

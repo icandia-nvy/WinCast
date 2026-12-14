@@ -251,6 +251,38 @@
                             </Border>
 
                             <Border
+                                x:Name="YouTubeCard"
+                                Background="#D90F1624"
+                                BorderBrush="#1F2D45"
+                                BorderThickness="1"
+                                CornerRadius="14"
+                                Padding="18,14"
+                                Tapped="YouTubeCard_Tapped"
+                                PointerEntered="ProtocolCard_PointerEntered"
+                                PointerExited="ProtocolCard_PointerExited">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="38" Height="38" CornerRadius="10" Background="#2A1519">
+                                        <FontIcon Glyph="&#xE714;" FontSize="17" Foreground="#F87171" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="YouTube TV (DIAL)" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" />
+                                            <Ellipse x:Name="YouTubeDot" Width="8" Height="8" Fill="#64748B" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="YouTubeStatusText" Text="Visible en botón Cast de YouTube • Clic para abrir Código TV" Foreground="#94A3B8" FontSize="12" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Border Grid.Column="2" Background="#241519" BorderBrush="#5C242F" BorderThickness="1" CornerRadius="8" Padding="10,5" VerticalAlignment="Center">
+                                        <TextBlock Text="Abrir" FontSize="12" FontWeight="SemiBold" Foreground="#FCA5A5" />
+                                    </Border>
+                                </Grid>
+                            </Border>
+
+                            <Border
                                 x:Name="CastCard"
                                 Background="#D90F1624"
                                 BorderBrush="#1F2D45"
@@ -271,7 +303,7 @@
                                     </Border>
                                     <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="YouTube TV, DLNA &amp; QR" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" />
+                                            <TextBlock Text="DLNA &amp; QR Universal" FontWeight="SemiBold" FontSize="15" Foreground="#F1F5F9" />
                                             <Ellipse x:Name="CastDot" Width="8" Height="8" Fill="#64748B" VerticalAlignment="Center" />
                                             <ProgressRing x:Name="CastSpinner" Width="14" Height="14" IsActive="False" Visibility="Collapsed" />
                                         </StackPanel>
@@ -317,22 +349,13 @@
                                 HorizontalAlignment="Center"
                                 IsTextSelectionEnabled="True" />
                             <TextBlock
-                                Text="YouTube (botón Cast), VLC, Web Video Caster o navegador"
+                                Text="VLC, Web Video Caster, Galería o navegador"
                                 Foreground="#94A3B8"
                                 FontSize="11.5"
                                 TextAlignment="Center"
                                 MaxWidth="220"
                                 TextWrapping="Wrap"
                                 HorizontalAlignment="Center" />
-                            <Button
-                                Content="Abrir YouTube TV (Código TV)"
-                                Click="OpenYouTubeTvButton_Click"
-                                HorizontalAlignment="Stretch"
-                                Padding="10,6"
-                                FontSize="12"
-                                Background="#241519"
-                                BorderBrush="#5C242F"
-                                Foreground="#FCA5A5" />
                         </StackPanel>
                     </Border>
                 </Grid>
@@ -343,6 +366,7 @@
                 x:Name="ActiveStage"
                 Background="Black"
                 Visibility="Collapsed"
+                Tapped="ActiveStage_Tapped"
                 PointerMoved="ActiveStage_PointerMoved"
                 PointerExited="ActiveStage_PointerExited">
 
@@ -383,22 +407,47 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- HUD flotante auto-ocultable con controles rápidos de escenario -->
+                <!-- Icono flotante de tuerca: siempre visible, arrastrable y compacto hasta hacer clic -->
+                <Border
+                    x:Name="FloatingGearHandle"
+                    Width="42"
+                    Height="42"
+                    CornerRadius="21"
+                    VerticalAlignment="Top"
+                    HorizontalAlignment="Right"
+                    Margin="0,16,16,0"
+                    Background="#B30F1624"
+                    BorderBrush="#6638BDF8"
+                    BorderThickness="1.5"
+                    Opacity="0.65"
+                    Visibility="Collapsed"
+                    PointerPressed="FloatingGear_PointerPressed"
+                    PointerMoved="FloatingGear_PointerMoved"
+                    PointerReleased="FloatingGear_PointerReleased"
+                    PointerEntered="FloatingGear_PointerEntered"
+                    PointerExited="FloatingGear_PointerExited"
+                    AutomationProperties.Name="Menú flotante arrastrable">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="FloatingGearTransform" X="0" Y="0" />
+                    </Border.RenderTransform>
+                    <Grid>
+                        <FontIcon Glyph="&#xE713;" FontSize="18" Foreground="#E2E8F0" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Ellipse Width="8" Height="8" Fill="#22C55E" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,4,0" />
+                    </Grid>
+                </Border>
+
+                <!-- HUD flotante expandido (solo visible cuando el usuario hace clic en la tuerca) -->
                 <Border
                     x:Name="ActiveHud"
                     VerticalAlignment="Top"
                     HorizontalAlignment="Center"
                     Margin="0,14,0,0"
-                    Background="#E00F1624"
+                    Background="#EB0F1624"
                     BorderBrush="#2C3E5A"
                     BorderThickness="1"
                     CornerRadius="24"
                     Padding="14,6"
-                    Opacity="1"
-                    IsHitTestVisible="True">
-                    <Border.OpacityTransition>
-                        <ScalarTransition Duration="0:0:0.2" />
-                    </Border.OpacityTransition>
+                    Visibility="Collapsed">
                     <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                         <Ellipse Width="8" Height="8" Fill="#22C55E" />
                         <TextBlock x:Name="ActiveDeviceLabel" Text="Conectado" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
@@ -415,7 +464,7 @@
                             <TextBlock Text="Sin Audio" Foreground="#F87171" FontSize="11" FontWeight="SemiBold" />
                         </Border>
 
-                        <!-- Controles rápidos: Rotar, Ajuste, Silenciar, PiP, Salir F11, Desconectar -->
+                        <!-- Controles rápidos: Rotar, Ajuste, Silenciar, PiP, Salir F11, Desconectar, Compactar -->
                         <Button Click="RotateVideoButton_Click" Padding="8,4" Background="#172235" BorderBrush="#263854" AutomationProperties.Name="Rotar 90 grados">
                             <FontIcon Glyph="&#xE7AD;" FontSize="13" />
                         </Button>
@@ -443,6 +492,10 @@
                             FontSize="12"
                             Background="#2A161C"
                             BorderBrush="#5C2430" />
+
+                        <Button Click="CollapseHudButton_Click" Padding="7,4" Background="#172235" BorderBrush="#263854" AutomationProperties.Name="Compactar menú flotante">
+                            <FontIcon Glyph="&#xE70E;" FontSize="11" Foreground="#94A3B8" />
+                        </Button>
                     </StackPanel>
                 </Border>
             </Grid>

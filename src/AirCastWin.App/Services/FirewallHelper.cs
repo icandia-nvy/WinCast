@@ -1,10 +1,11 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace AirCastWin.App.Services;
 
 /// <summary>
-/// Verifica y registra en 1 clic las reglas de Firewall de Windows para mDNS (5353/UDP),
-/// CastV2 (8009/TCP) y el Puente Universal QR (8088/TCP).
+/// Verifica y registra en 1 clic las reglas de Firewall de Windows para Miracast (Wi-Fi Direct usa perfil Público),
+/// mDNS (5353/UDP), SSDP (1900/UDP), DIAL/DLNA (8008/TCP), CastV2 (8009/TCP) y Puente QR (8088/TCP).
 /// </summary>
 public static class FirewallHelper
 {
@@ -14,7 +15,9 @@ public static class FirewallHelper
         {
             try
             {
-                var psi = new ProcessStartInfo("netsh", "advfirewall firewall show rule name=\"WinCast - DIAL/DLNA (TCP 8008)\"")
+                var exePath = Environment.ProcessPath ?? string.Empty;
+                // Usar 'verbose' para que netsh incluya la línea "Programa:" con la ruta exacta del ejecutable
+                var psi = new ProcessStartInfo("netsh", "advfirewall firewall show rule name=\"WinCast - Miracast App\" verbose")
                 {
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -22,8 +25,14 @@ public static class FirewallHelper
                 };
                 using var p = Process.Start(psi);
                 if (p is null) return true;
-                p.WaitForExit(2000);
-                return p.ExitCode == 0;
+                var output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(3000);
+
+                if (p.ExitCode != 0) return false;
+                if (!string.IsNullOrEmpty(exePath) && !output.Contains(exePath, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                return true;
             }
             catch
             {
@@ -34,33 +43,55 @@ public static class FirewallHelper
 
     public static bool LaunchFirewallSetupElevated()
     {
+        string? tempScript = null;
         try
         {
-            const string cmd =
-                "netsh advfirewall firewall delete rule name=\"WinCast - mDNS (UDP 5353)\" >nul 2>&1 & " +
-                "netsh advfirewall firewall add rule name=\"WinCast - mDNS (UDP 5353)\" dir=in action=allow protocol=UDP localport=5353 profile=private & " +
-                "netsh advfirewall firewall delete rule name=\"WinCast - SSDP DIAL/DLNA (UDP 1900)\" >nul 2>&1 & " +
-                "netsh advfirewall firewall add rule name=\"WinCast - SSDP DIAL/DLNA (UDP 1900)\" dir=in action=allow protocol=UDP localport=1900 profile=private & " +
-                "netsh advfirewall firewall delete rule name=\"WinCast - DIAL/DLNA (TCP 8008)\" >nul 2>&1 & " +
-                "netsh advfirewall firewall add rule name=\"WinCast - DIAL/DLNA (TCP 8008)\" dir=in action=allow protocol=TCP localport=8008 profile=private & " +
-                "netsh advfirewall firewall delete rule name=\"WinCast - Google Cast TLS (TCP 8009)\" >nul 2>&1 & " +
-                "netsh advfirewall firewall add rule name=\"WinCast - Google Cast TLS (TCP 8009)\" dir=in action=allow protocol=TCP localport=8009 profile=private & " +
-                "netsh advfirewall firewall delete rule name=\"WinCast - Puente Universal QR (TCP 8088)\" >nul 2>&1 & " +
-                "netsh advfirewall firewall add rule name=\"WinCast - Puente Universal QR (TCP 8088)\" dir=in action=allow protocol=TCP localport=8088 profile=private";
+            var exePath = (Environment.ProcessPath ?? string.Empty).Replace("'", "''");
+            var sb = new StringBuilder();
+            sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
+            sb.AppendLine("Get-NetFirewallRule | Where-Object { $_.DisplayName -match '^WinCast$' -and $_.Action -eq 'Block' } | Remove-NetFirewallRule");
+            sb.AppendLine("Get-NetFirewallRule -DisplayName 'WinCast - Miracast App' | Remove-NetFirewallRule");
+            if (!string.IsNullOrEmpty(exePath))
+            {
+                sb.AppendLine($"New-NetFirewallRule -DisplayName 'WinCast - Miracast App' -Direction Inbound -Action Allow -Program '{exePath}' -Profile Any | Out-Null");
+            }
+            sb.AppendLine("$ports = @(");
+            sb.AppendLine("  @{ Name = 'WinCast - mDNS (UDP 5353)'; Protocol = 'UDP'; Port = 5353 },");
+            sb.AppendLine("  @{ Name = 'WinCast - SSDP DIAL/DLNA (UDP 1900)'; Protocol = 'UDP'; Port = 1900 },");
+            sb.AppendLine("  @{ Name = 'WinCast - DIAL/DLNA (TCP 8008)'; Protocol = 'TCP'; Port = 8008 },");
+            sb.AppendLine("  @{ Name = 'WinCast - Google Cast TLS (TCP 8009)'; Protocol = 'TCP'; Port = 8009 },");
+            sb.AppendLine("  @{ Name = 'WinCast - Puente Universal QR (TCP 8088)'; Protocol = 'TCP'; Port = 8088 }");
+            sb.AppendLine(")");
+            sb.AppendLine("foreach ($r in $ports) {");
+            sb.AppendLine("  Remove-NetFirewallRule -DisplayName $r.Name");
+            sb.AppendLine("  New-NetFirewallRule -DisplayName $r.Name -Direction Inbound -Action Allow -Protocol $r.Protocol -LocalPort $r.Port -Profile Private | Out-Null");
+            sb.AppendLine("}");
+            sb.AppendLine("exit 0");
 
-            var psi = new ProcessStartInfo("cmd.exe", $"/c {cmd}")
+            tempScript = Path.Combine(Path.GetTempPath(), $"wincast-fw-{Guid.NewGuid():N}.ps1");
+            File.WriteAllText(tempScript, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+            var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -File \"{tempScript}\"")
             {
                 UseShellExecute = true,
                 Verb = "runas",
                 WindowStyle = ProcessWindowStyle.Hidden
             };
             using var proc = Process.Start(psi);
-            proc?.WaitForExit(5000);
-            return proc is { ExitCode: 0 };
+            if (proc is null) return false;
+            proc.WaitForExit(15000);
+            return proc.HasExited && proc.ExitCode == 0;
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            if (tempScript is not null)
+            {
+                try { File.Delete(tempScript); } catch { }
+            }
         }
     }
 }
